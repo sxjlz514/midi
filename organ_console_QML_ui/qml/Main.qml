@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import Organ 1.0
 import "components"
 
@@ -42,6 +43,25 @@ ApplicationWindow {
         selectedPage = index
         const mode = index >= 1 && index <= 3 ? index - 1 : -1
         console.activateMode(mode)
+    }
+
+    function openControlFile() {
+        controlFileDialog.open()
+    }
+
+    function inspectCurrentOcf() {
+        const path = console.currentFile
+        if (path.toLowerCase().endsWith(".ocf")) {
+            const dump = console.readOcfText(path)
+            if (dump.startsWith("OCF 解析失败")) {
+                root.showToast(dump)
+                return
+            }
+            ocfText.text = dump
+            ocfDialog.open()
+        } else {
+            ocfInspectDialog.open()
+        }
     }
 
     function showToast(message) {
@@ -294,6 +314,18 @@ ApplicationWindow {
                             text: console.serialConnected ? "已连接 " + console.linkedPort : "正在查找主板"
                             color: root.muted
                             font.pixelSize: 12
+                        }
+                        ActionButton {
+                            text: "清零"
+                            fill: "#FFF2CF"
+                            ink: "#8F6B20"
+                            implicitHeight: 34
+                            cornerRadius: 17
+                            Layout.preferredWidth: 82
+                            onClicked: {
+                                console.clearAll()
+                                root.showToast("已清零通道、播放与悬挂音符")
+                            }
                         }
                         Rectangle {
                             radius: 14
@@ -724,9 +756,13 @@ ApplicationWindow {
                                             implicitHeight: 48
                                             Layout.preferredWidth: 170
                                             onClicked: {
-                                                const message = console.toggleRecording()
-                                                if (message.length > 0)
-                                                    root.showToast(message)
+                                                if (!console.recording) {
+                                                    const message = console.startRecording()
+                                                    if (message.length > 0)
+                                                        root.showToast(message)
+                                                } else {
+                                                    saveRecordingDialog.open()
+                                                }
                                             }
                                         }
                                     }
@@ -805,7 +841,8 @@ ApplicationWindow {
                                     fill: "#EDF5FB"
                                     ink: root.navy
                                     Layout.preferredWidth: 150
-                                    onClicked: console.chooseControlFile()
+                                    enabled: !console.playing
+                                    onClicked: root.openControlFile()
                                 }
                             }
 
@@ -872,9 +909,9 @@ ApplicationWindow {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 10
-                                        ActionButton { text: "▶  播放"; fill: root.navy; Layout.preferredWidth: 112; onClicked: console.play() }
-                                        ActionButton { text: "Ⅱ  暂停"; fill: "#EDF5FB"; ink: root.navy; Layout.preferredWidth: 112; onClicked: console.pause() }
-                                        ActionButton { text: "■  停止"; fill: "#F2F5F8"; ink: root.navy; Layout.preferredWidth: 112; onClicked: console.stop() }
+                                        ActionButton { text: "▶  播放"; fill: root.navy; Layout.preferredWidth: 112; enabled: console.currentFile.length > 0 && !console.playing; onClicked: console.play() }
+                                        ActionButton { text: "Ⅱ  暂停"; fill: "#EDF5FB"; ink: root.navy; Layout.preferredWidth: 112; enabled: console.playing; onClicked: console.pause() }
+                                        ActionButton { text: "■  停止"; fill: "#F2F5F8"; ink: root.navy; Layout.preferredWidth: 112; enabled: console.currentFile.length > 0 && (console.playing || console.paused); onClicked: console.stop() }
                                         Item { Layout.fillWidth: true }
                                         Text {
                                             text: root.formatMs(console.positionMs) + "  /  " + root.formatMs(console.durationMs)
@@ -978,14 +1015,15 @@ ApplicationWindow {
                                             model: console.channelCount
                                             delegate: ActionButton {
                                                 required property int index
+                                                readonly property bool lit: ((console.activeChannels >>> index) & 1) === 1
                                                 Layout.fillWidth: true
                                                 Layout.fillHeight: false
                                                 Layout.preferredHeight: 92
                                                 implicitHeight: 92
                                                 text: "KEY  " + (index + 1) + "\nBOARD " + (index < 8 ? "N1" : index < 16 ? "N2" : index < 24 ? "N3" : "N4")
-                                                fill: down ? "#DDF3E8" : "#F8FBFD"
-                                                ink: down ? root.greenInk : root.navy
-                                                outline: down ? "#86C9A5" : "#DCE7F0"
+                                                fill: down || lit ? "#DDF3E8" : "#F8FBFD"
+                                                ink: down || lit ? root.greenInk : root.navy
+                                                outline: down || lit ? "#86C9A5" : "#DCE7F0"
                                                 cornerRadius: 16
                                                 onPressed: console.pressChannel(index + 1)
                                                 onReleased: console.releaseChannel(index + 1)
@@ -998,6 +1036,8 @@ ApplicationWindow {
 
                         // Mapping
                         Item {
+                            id: mapPage
+                            readonly property bool mapLocked: console.playing || console.midiInputOpen
                             implicitHeight: mapBody.implicitHeight + 56
                             ColumnLayout {
                                 id: mapBody
@@ -1021,6 +1061,7 @@ ApplicationWindow {
                                         Text { text: "键位数"; color: root.muted; font.pixelSize: 10 }
                                         AppSpinBox {
                                             from: 1; to: 32; editable: true
+                                            enabled: !mapPage.mapLocked
                                             value: console.channelCount
                                             onValueModified: {
                                                 const error = console.setChannelCount(value)
@@ -1035,6 +1076,7 @@ ApplicationWindow {
                                         text: "恢复默认半音阶"
                                         fill: "#EDF5FB"; ink: root.navy; Layout.preferredWidth: 158
                                         Layout.alignment: Qt.AlignBottom
+                                        enabled: !mapPage.mapLocked
                                         onClicked: console.resetMapping()
                                     }
                                 }
@@ -1146,6 +1188,7 @@ ApplicationWindow {
                                                                 from: 0
                                                                 to: 127
                                                                 editable: true
+                                                                enabled: !mapPage.mapLocked
                                                                 value: mapCard.modelData.midiNote
                                                                 onValueModified: {
                                                                     const error = console.setMappingNote(mapCard.modelData.channel, value)
@@ -1204,6 +1247,19 @@ ApplicationWindow {
 
                         // OCF conversion
                         Item {
+                            id: ocfPage
+                            readonly property int span: rangeEnd.value - rangeStart.value + 1
+                            readonly property bool rangeValid: span >= 1 && span <= console.channelCount
+                            readonly property string mappingFirst: console.mappingRows.length > 0
+                                ? console.mappingRows[0].noteName : "—"
+                            readonly property string mappingLast: console.mappingRows.length > 0
+                                ? console.mappingRows[console.mappingRows.length - 1].noteName : "—"
+                            readonly property string mappingSummary: console.mappingRows.length > 0
+                                ? mappingFirst + "(" + console.mappingRows[0].midiNote + ") – "
+                                    + mappingLast + "("
+                                    + console.mappingRows[console.mappingRows.length - 1].midiNote + ")"
+                                : "尚未配置映射"
+
                             implicitHeight: ocfBody.implicitHeight + 56
                             ColumnLayout {
                                 id: ocfBody
@@ -1216,10 +1272,10 @@ ApplicationWindow {
                                 ColumnLayout {
                                     Layout.fillWidth: true; spacing: 3
                                     Text { text: "MIDI → OCF 转换"; color: root.ink; font.pixelSize: 22; font.weight: Font.DemiBold }
-                                    Text { text: "按聚合窗把 MIDI 收成位图流。窗口静默后输出完整快照，回放不再二次聚合。"; color: root.muted; font.pixelSize: 11 }
+                                    Text { text: "按聚合窗把 MIDI 收成位图流。范围默认跟随当前键位映射，窗口静默后输出完整快照。"; color: root.muted; font.pixelSize: 11 }
                                 }
                                 SurfaceCard {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 250
+                                    Layout.fillWidth: true
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Text { text: "转换参数"; color: root.ink; font.pixelSize: 15; font.weight: Font.DemiBold }
@@ -1229,6 +1285,46 @@ ApplicationWindow {
                                             Text { anchors.centerIn: parent; text: console.converting ? "CONVERTING" : "32-BIT OCF"; color: "#9A7527"; font.pixelSize: 9; font.weight: Font.Bold }
                                         }
                                     }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 52
+                                        radius: 12
+                                        color: "#F5FAFE"
+                                        border.width: 1
+                                        border.color: "#E2EDF6"
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 14
+                                            anchors.rightMargin: 12
+                                            spacing: 12
+                                            Text { text: "当前映射"; color: root.muted; font.pixelSize: 10 }
+                                            Text {
+                                                text: ocfPage.mappingSummary
+                                                color: root.navy
+                                                font.family: "Consolas"
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Rectangle {
+                                                Layout.preferredWidth: 70; Layout.preferredHeight: 24; radius: 12
+                                                color: root.paleSky
+                                                Text { anchors.centerIn: parent; text: console.channelCount + " 键"; color: root.navy; font.pixelSize: 10; font.weight: Font.Bold }
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            ActionButton {
+                                                text: "对齐当前映射"
+                                                fill: "#EDF5FB"; ink: root.navy
+                                                implicitHeight: 34; cornerRadius: 10
+                                                Layout.preferredWidth: 136
+                                                onClicked: {
+                                                    rangeStart.value = console.mappingStartNote
+                                                    rangeEnd.value = console.mappingEndNote
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 12
                                         ColumnLayout {
@@ -1239,12 +1335,22 @@ ApplicationWindow {
                                         ColumnLayout {
                                             Layout.preferredWidth: 140; spacing: 6
                                             Text { text: "起始音高"; color: root.muted; font.pixelSize: 10 }
-                                            AppSpinBox { id: rangeStart; from: 0; to: 127; value: 60; editable: true; Layout.fillWidth: true }
+                                            AppSpinBox {
+                                                id: rangeStart
+                                                from: 0; to: 127; editable: true
+                                                value: console.mappingStartNote
+                                                Layout.fillWidth: true
+                                            }
                                         }
                                         ColumnLayout {
                                             Layout.preferredWidth: 140; spacing: 6
                                             Text { text: "结束音高（含）"; color: root.muted; font.pixelSize: 10 }
-                                            AppSpinBox { id: rangeEnd; from: 0; to: 127; value: 91; editable: true; Layout.fillWidth: true }
+                                            AppSpinBox {
+                                                id: rangeEnd
+                                                from: 0; to: 127; editable: true
+                                                value: console.mappingEndNote
+                                                Layout.fillWidth: true
+                                            }
                                         }
                                         ColumnLayout {
                                             Layout.preferredWidth: 145; spacing: 6
@@ -1252,33 +1358,74 @@ ApplicationWindow {
                                             AppSpinBox { id: aggregationWindow; from: 1; to: 1000; value: 30; editable: true; Layout.fillWidth: true }
                                         }
                                     }
-                                    Text { text: "范围首尾都包含，跨度不能超过当前键位数 " + console.channelCount + "。"; color: root.muted; font.pixelSize: 10 }
+
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 42
+                                        radius: 10
+                                        color: ocfPage.rangeValid ? "#EEF9F3" : "#FFF5E0"
+                                        border.width: 1
+                                        border.color: ocfPage.rangeValid ? "#B9E4CC" : "#F1D9A6"
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 13
+                                            anchors.rightMargin: 13
+                                            spacing: 8
+                                            Rectangle {
+                                                width: 7; height: 7; radius: 4
+                                                color: ocfPage.rangeValid ? "#3E9B70" : "#D49A2E"
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: ocfPage.rangeValid
+                                                    ? "范围有效：跨度 " + ocfPage.span + " 键，输出到输入文件同级的 converted/ 目录"
+                                                    : "范围无效：跨度 " + ocfPage.span + " 键，当前键位数为 "
+                                                        + console.channelCount + "；请缩小范围或增加键位数"
+                                                color: ocfPage.rangeValid ? "#28724E" : "#936B1D"
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+                                    }
+
                                     RowLayout {
                                         Layout.fillWidth: true; spacing: 10
-                                        Item { Layout.fillWidth: true }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text { text: "最近生成"; color: root.muted; font.pixelSize: 10 }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: console.lastOcfPath.length > 0
+                                                    ? console.lastOcfPath.split(/[\\/]/).pop()
+                                                    : "尚未生成 OCF"
+                                                color: console.lastOcfPath.length > 0 ? root.navy : root.muted
+                                                font.family: "Consolas"
+                                                font.pixelSize: 11
+                                                elide: Text.ElideMiddle
+                                            }
+                                        }
                                         ActionButton {
                                             text: console.converting ? "正在转换…" : "选择 MIDI 并转换"
                                             fill: root.navy; Layout.preferredWidth: 172
-                                            enabled: !console.converting
-                                            onClicked: console.convertMidiFile(mappingMode.currentIndex === 0 ? "range" : "wrap",
-                                                                                rangeStart.value, rangeEnd.value,
-                                                                                aggregationWindow.value)
+                                            enabled: !console.converting && ocfPage.rangeValid
+                                            onClicked: ocfSourceDialog.open()
                                         }
                                         ActionButton {
                                             text: "查看 OCF 文本"
                                             fill: root.paleSky; ink: root.navy; Layout.preferredWidth: 148
-                                            onClicked: {
-                                                const dump = console.readOcfText("")
-                                                if (dump.length === 0)
-                                                    return
-                                                if (dump.startsWith("OCF 解析失败")) {
-                                                    root.showToast(dump)
-                                                    return
-                                                }
-                                                ocfText.text = dump
-                                                ocfDialog.open()
-                                            }
+                                            onClicked: root.inspectCurrentOcf()
                                         }
+                                    }
+                                }
+                            }
+
+                            Connections {
+                                target: console
+                                function onMappingRowsChanged() {
+                                    if (!console.converting) {
+                                        rangeStart.value = console.mappingStartNote
+                                        rangeEnd.value = console.mappingEndNote
                                     }
                                 }
                             }
@@ -1301,7 +1448,7 @@ ApplicationWindow {
                                     Text { text: "连接参数和录制参数。插入主板后按这里的波特率自动握手。"; color: root.muted; font.pixelSize: 12 }
                                 }
                                 SurfaceCard {
-                                    Layout.fillWidth: true; Layout.preferredHeight: 220
+                                    Layout.fillWidth: true
 
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -1357,6 +1504,15 @@ ApplicationWindow {
                                             Layout.preferredWidth: 168
                                             Layout.alignment: Qt.AlignBottom
                                             onClicked: console.refreshSerialPorts()
+                                        }
+                                        ActionButton {
+                                            text: console.remoteDebug ? "调试回报：开" : "调试回报：关"
+                                            fill: console.remoteDebug ? "#EAF4EE" : "#EDF5FB"
+                                            ink: console.remoteDebug ? root.greenInk : root.navy
+                                            implicitHeight: 48
+                                            Layout.preferredWidth: 158
+                                            Layout.alignment: Qt.AlignBottom
+                                            onClicked: console.setRemoteDebug(!console.remoteDebug)
                                         }
                                         Item { Layout.fillWidth: true }
                                     }
@@ -1523,6 +1679,64 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    FileDialog {
+        id: controlFileDialog
+        title: "打开 MIDI 或 OCF"
+        nameFilters: [
+            "MIDI / OCF (*.mid *.midi *.ocf)",
+            "MIDI 文件 (*.mid *.midi)",
+            "OCF 位图流 (*.ocf)",
+            "所有文件 (*)"
+        ]
+        onAccepted: {
+            if (console.loadControlFile(selectedFile)) {
+                root.showToast("已载入 " + console.currentFile.split(/[\\/]/).pop())
+            }
+        }
+    }
+
+    FileDialog {
+        id: ocfSourceDialog
+        title: "选择要转换的 MIDI"
+        nameFilters: ["MIDI 文件 (*.mid *.midi)", "所有文件 (*)"]
+        onAccepted: {
+            console.convertMidiToOcf(selectedFile,
+                                     mappingMode.currentIndex === 0 ? "range" : "wrap",
+                                     rangeStart.value,
+                                     rangeEnd.value,
+                                     aggregationWindow.value)
+        }
+    }
+
+    FileDialog {
+        id: ocfInspectDialog
+        title: "选择要查看的 OCF"
+        nameFilters: ["OCF 位图流 (*.ocf)", "所有文件 (*)"]
+        onAccepted: {
+            const dump = console.readOcfFile(selectedFile)
+            if (dump.startsWith("OCF 解析失败")) {
+                root.showToast(dump)
+                return
+            }
+            ocfText.text = dump
+            ocfDialog.open()
+        }
+    }
+
+    FileDialog {
+        id: saveRecordingDialog
+        title: "保存录制的 MIDI"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "mid"
+        nameFilters: ["MIDI 文件 (*.mid)"]
+        onAccepted: {
+            const message = console.stopRecordingAndSave(selectedFile)
+            if (message.length > 0)
+                root.showToast(message)
+        }
+        onRejected: root.showToast("已取消保存，录制仍在继续")
     }
 
     Dialog {

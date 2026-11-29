@@ -13,6 +13,7 @@ Button {
     font.family: "Segoe UI"
     font.pixelSize: 14
     font.weight: Font.DemiBold
+    opacity: enabled ? 1.0 : 0.45
 
     background: Rectangle {
         radius: control.cornerRadius

@@ -1,12 +1,12 @@
 /**
  * @file main.cpp
- * @brief 程序入口：创建 QApplication 与 MainWindow。
+ * @brief 程序入口：创建 QGuiApplication、纯 QObject 后端与 QML 引擎。
  */
 
 #include "mainwindow.h"
 #include "waterfallitem.h"
 
-#include <QApplication>
+#include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -16,7 +16,7 @@
 
 int main(int argc, char *argv[])
 {
-    QApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("organ_console"));
     app.setOrganizationName(QStringLiteral("shengxuejisuan"));
 
