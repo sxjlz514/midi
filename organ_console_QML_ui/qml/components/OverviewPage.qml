@@ -4,8 +4,8 @@ import QtQuick.Layouts
 /**
  * 控制总览页（Fluent / Windows 11 风格）。
  *
- * 结构：欢迎卡片（含通道状态）+ 三张状态卡 + 快捷操作。
- * 去掉了重复的“载入文件”入口、底部日志链接和装饰性大图。
+ * 结构：载入卡片 + 三张状态卡 + 快捷操作。
+ * 通道状态已移到顶部状态栏；去掉重复的“载入文件”入口、底部日志链接和装饰性大图。
  */
 Item {
     id: page
@@ -18,41 +18,8 @@ Item {
     readonly property bool fileIsOcf: hasFile
         && console.currentFile.toLowerCase().endsWith(".ocf")
     readonly property color fileAccent: fileIsOcf ? "#B48635" : "#4F9ED3"
-    readonly property int activeCount: {
-        let count = 0
-        for (let i = 0; i < console.channelCount; ++i) {
-            if (((console.activeChannels >>> i) & 1) === 1)
-                ++count
-        }
-        return count
-    }
 
     implicitHeight: body.implicitHeight + 56
-
-    component Metric: ColumnLayout {
-        id: metric
-        property string valueText: ""
-        property string labelText: ""
-
-        Layout.fillWidth: true
-        spacing: 1
-
-        Text {
-            text: metric.valueText
-            color: "#18334E"
-            font.family: "Segoe UI"
-            font.pixelSize: 25
-            font.weight: Font.DemiBold
-            Layout.fillWidth: true
-        }
-        Text {
-            text: metric.labelText
-            color: "#74879A"
-            font.family: "Segoe UI"
-            font.pixelSize: 10
-            Layout.fillWidth: true
-        }
-    }
 
     component StatusCard: Rectangle {
         id: card
@@ -67,7 +34,7 @@ Item {
         signal activated()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 112
+        Layout.preferredHeight: 132
         radius: 14
         color: area.containsMouse && interactive ? "#F8FBFE" : "#FFFFFF"
         border.width: 1
@@ -79,35 +46,35 @@ Item {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 18
-            anchors.rightMargin: 14
-            anchors.topMargin: 15
-            anchors.bottomMargin: 15
-            spacing: 12
+            anchors.rightMargin: 16
+            anchors.topMargin: 16
+            anchors.bottomMargin: 16
+            spacing: 14
 
             Rectangle {
-                Layout.preferredWidth: 42
-                Layout.preferredHeight: 42
-                radius: 11
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                radius: 12
                 color: card.tint
                 Text {
                     anchors.centerIn: parent
                     text: card.glyph
                     color: card.accent
                     font.family: "Segoe UI"
-                    font.pixelSize: card.glyph === "auto" ? 13 : 19
+                    font.pixelSize: card.glyph === "auto" ? 14 : 20
                     font.weight: Font.DemiBold
                 }
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: 3
 
                 Text {
                     text: card.labelText
                     color: "#74879A"
                     font.family: "Segoe UI"
-                    font.pixelSize: 10
+                    font.pixelSize: 11
                 }
 
                 RowLayout {
@@ -117,7 +84,7 @@ Item {
                         text: card.valueText
                         color: "#18334E"
                         font.family: "Segoe UI"
-                        font.pixelSize: 16
+                        font.pixelSize: 17
                         font.weight: Font.DemiBold
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -134,23 +101,23 @@ Item {
                     text: card.detailText
                     color: "#74879A"
                     font.family: "Segoe UI"
-                    font.pixelSize: 10
+                    font.pixelSize: 11
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
             }
 
             Rectangle {
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                radius: 14
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                radius: 15
                 color: card.tint
                 Text {
                     anchors.centerIn: parent
                     text: "›"
                     color: card.accent
                     font.family: "Segoe UI"
-                    font.pixelSize: 16
+                    font.pixelSize: 17
                     font.weight: Font.DemiBold
                 }
             }
@@ -175,62 +142,68 @@ Item {
         signal activated()
 
         Layout.fillWidth: true
-        Layout.preferredHeight: 92
+        Layout.fillHeight: true
+        Layout.preferredHeight: 150
         radius: 12
-        color: area.containsMouse ? "#F8FBFE" : "#FFFFFF"
+        color: area.containsMouse ? "#F2F8FD" : "#FBFDFF"
         border.width: 1
         border.color: area.containsMouse ? "#C9DDEB" : "#E2EAF2"
 
         Behavior on color { ColorAnimation { duration: 120 } }
         Behavior on border.color { ColorAnimation { duration: 120 } }
 
-        RowLayout {
+        ColumnLayout {
             anchors.fill: parent
-            anchors.margins: 16
-            spacing: 12
+            anchors.margins: 18
+            spacing: 0
 
-            Rectangle {
-                Layout.preferredWidth: 40
-                Layout.preferredHeight: 40
-                radius: 10
-                color: quick.tint
-                Text {
-                    anchors.centerIn: parent
-                    text: quick.glyph
-                    color: quick.accent
-                    font.family: "Segoe UI"
-                    font.pixelSize: quick.glyph === "auto" ? 13 : 19
-                    font.weight: Font.DemiBold
-                }
-            }
-
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 2
-                Text {
-                    text: quick.titleText
-                    color: "#18334E"
-                    font.family: "Segoe UI"
-                    font.pixelSize: 15
-                    font.weight: Font.DemiBold
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
+                spacing: 10
+
+                Rectangle {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 44
+                    radius: 11
+                    color: quick.tint
+                    Text {
+                        anchors.centerIn: parent
+                        text: quick.glyph
+                        color: quick.accent
+                        font.family: "Segoe UI"
+                        font.pixelSize: quick.glyph === "auto" ? 14 : 20
+                        font.weight: Font.DemiBold
+                    }
                 }
+
+                Item { Layout.fillWidth: true }
+
                 Text {
-                    text: quick.subtitleText
-                    color: "#74879A"
+                    text: "›"
+                    color: area.containsMouse ? quick.accent : "#9FB2C3"
                     font.family: "Segoe UI"
-                    font.pixelSize: 10
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
+                    font.pixelSize: 22
                 }
             }
+
+            Item { Layout.fillHeight: true }
 
             Text {
-                text: "›"
-                color: area.containsMouse ? quick.accent : "#9FB2C3"
+                text: quick.titleText
+                color: "#18334E"
                 font.family: "Segoe UI"
-                font.pixelSize: 20
+                font.pixelSize: 18
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            Text {
+                text: quick.subtitleText
+                color: "#74879A"
+                font.family: "Segoe UI"
+                font.pixelSize: 11
+                elide: Text.ElideRight
+                Layout.fillWidth: true
             }
         }
 
@@ -252,190 +225,44 @@ Item {
         anchors.margins: 28
         spacing: 18
 
-        // ── 欢迎卡片 ────────────────────────────────────────────────────
-        Rectangle {
+        // ── 品牌与载入 ──────────────────────────────────────────────────
+        Item {
             id: hero
             Layout.fillWidth: true
-            Layout.preferredHeight: 288
-            radius: 20
-            color: "#FFFFFF"
-            border.width: 1
-            border.color: "#E2EAF2"
+            Layout.preferredHeight: 168
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 28
                 anchors.rightMargin: 24
-                anchors.topMargin: 24
-                anchors.bottomMargin: 24
-                spacing: 28
+                anchors.topMargin: 16
+                anchors.bottomMargin: 16
+                spacing: 18
 
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    spacing: 0
-
-                    RowLayout {
-                        spacing: 12
-                        Rectangle {
-                            width: 44
-                            height: 44
-                            radius: 12
-                            color: "#244B70"
-                            Image {
-                                anchors.centerIn: parent
-                                width: 34
-                                height: 34
-                                source: "qrc:/qml/images/organ_icon_white.png"
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                mipmap: true
-                            }
-                        }
-                        ColumnLayout {
-                            spacing: 1
-                            Text {
-                                text: "管风琴控制台"
-                                color: "#18334E"
-                                font.family: "Segoe UI"
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-                            Text {
-                                text: "YASON ORGAN"
-                                color: "#74879A"
-                                font.family: "Segoe UI"
-                                font.pixelSize: 9
-                                font.letterSpacing: 1.4
-                            }
-                        }
-                    }
-
-                    Item { Layout.preferredHeight: 20 }
-
-                    Text {
-                        text: "管颂风情，智键随心"
-                        color: "#18334E"
-                        font.family: "Segoe UI"
-                        font.pixelSize: 34
-                        font.weight: Font.DemiBold
-                        wrapMode: Text.NoWrap
-                        maximumLineCount: 1
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-
-                    Item { Layout.preferredHeight: 8 }
-
-                    Text {
-                        text: "连接主板、载入曲目，开始演奏。"
-                        color: "#74879A"
-                        font.family: "Segoe UI"
-                        font.pixelSize: 12
-                        wrapMode: Text.WordWrap
-                        maximumLineCount: 2
-                        Layout.fillWidth: true
-                    }
-
-                    Item { Layout.fillHeight: true }
-
-                    ActionButton {
-                        text: "载入 MIDI / OCF"
-                        fill: "#244B70"
-                        ink: "#FFFFFF"
-                        implicitHeight: 44
-                        cornerRadius: 10
-                        Layout.preferredWidth: 176
-                        onClicked: appRoot.openControlFile()
-                    }
+                Image {
+                    Layout.preferredWidth: 360
+                    Layout.preferredHeight: 100
+                    Layout.alignment: Qt.AlignVCenter
+                    source: "qrc:/qml/images/yasong_title.png"
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                    Accessible.name: "雅颂风琴"
                 }
 
-                // 右侧通道状态
-                Rectangle {
-                    Layout.preferredWidth: 380
-                    Layout.fillHeight: true
-                    radius: 16
-                    color: "#F6FAFD"
-                    border.width: 1
-                    border.color: "#E1EDF6"
+                Item { Layout.fillWidth: true }
 
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 20
-                        spacing: 10
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            Text {
-                                text: "通道状态"
-                                color: "#18334E"
-                                font.family: "Segoe UI"
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-                            Item { Layout.fillWidth: true }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 12
-
-                            Metric {
-                                valueText: console.channelCount
-                                labelText: "已配置通道"
-                            }
-
-                            Rectangle {
-                                Layout.preferredWidth: 1
-                                Layout.preferredHeight: 34
-                                color: "#E2EBF3"
-                            }
-
-                            Metric {
-                                valueText: page.activeCount
-                                labelText: "当前按下"
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 1
-                            color: "#E2EBF3"
-                        }
-
-                        Row {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            Repeater {
-                                model: 32
-                                delegate: Item {
-                                    required property int index
-                                    readonly property bool configured: index < console.channelCount
-                                    readonly property bool active: ((console.activeChannels >>> index) & 1) === 1
-                                    width: 7
-                                    height: 34
-                                    Rectangle {
-                                        anchors.bottom: parent.bottom
-                                        width: 7
-                                        height: configured ? (active ? 34 : 24) : 8
-                                        radius: 3
-                                        color: active ? "#3E9B70"
-                                             : configured ? "#9BC8E6"
-                                             : "#E2EBF3"
-                                        Behavior on height { NumberAnimation { duration: 120 } }
-                                        Behavior on color { ColorAnimation { duration: 120 } }
-                                    }
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: "绿色为当前按下，蓝色为已配置通道。"
-                            color: "#8A9CAC"
-                            font.family: "Segoe UI"
-                            font.pixelSize: 10
-                        }
-                    }
+                ActionButton {
+                    text: "载入 MIDI / OCF"
+                    fill: "#244B70"
+                    ink: "#FFFFFF"
+                    font.pixelSize: 18
+                    implicitHeight: 58
+                    cornerRadius: 10
+                    Layout.preferredWidth: 264
+                    Layout.rightMargin: 36
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: appRoot.openControlFile()
                 }
             }
         }
@@ -490,7 +317,7 @@ Item {
         // ── 快捷操作 ────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 176
+            Layout.preferredHeight: 392
             radius: 16
             color: "#FFFFFF"
             border.width: 1
@@ -499,20 +326,22 @@ Item {
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 20
-                spacing: 12
+                spacing: 14
 
                 Text {
                     text: "快捷操作"
                     color: "#18334E"
                     font.family: "Segoe UI"
-                    font.pixelSize: 15
+                    font.pixelSize: 16
                     font.weight: Font.DemiBold
                 }
 
-                RowLayout {
+                GridLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    spacing: 12
+                    columns: 2
+                    columnSpacing: 12
+                    rowSpacing: 12
 
                     QuickCard {
                         glyph: "auto"
@@ -530,6 +359,15 @@ Item {
                         accent: "#28724E"
                         tint: "#E8F6EF"
                         onActivated: appRoot.selectPage(1)
+                    }
+
+                    QuickCard {
+                        glyph: "⌘"
+                        titleText: "键位映射"
+                        subtitleText: "编辑音高与通道"
+                        accent: "#4F7C9E"
+                        tint: "#EDF5FB"
+                        onActivated: appRoot.selectPage(4)
                     }
 
                     QuickCard {

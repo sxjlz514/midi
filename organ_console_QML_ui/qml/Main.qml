@@ -17,6 +17,14 @@ ApplicationWindow {
 
     property int selectedPage: 0
     property string toastText: ""
+    readonly property int activeChannelCount: {
+        let count = 0
+        for (let i = 0; i < console.channelCount; ++i) {
+            if (((console.activeChannels >>> i) & 1) === 1)
+                ++count
+        }
+        return count
+    }
     readonly property color navy: "#244B70"
     readonly property color navyDeep: "#183A5D"
     readonly property color sky: "#69B7E8"
@@ -288,7 +296,7 @@ ApplicationWindow {
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 28
-                        anchors.rightMargin: 8
+                        anchors.rightMargin: 24
                         spacing: 12
                         ColumnLayout {
                             spacing: 2
@@ -310,28 +318,72 @@ ApplicationWindow {
 
                         Item { Layout.fillWidth: true }
 
-                        Text {
-                            text: console.serialConnected ? "已连接 " + console.linkedPort : "正在查找主板"
-                            color: root.muted
-                            font.pixelSize: 12
-                        }
-                        ActionButton {
-                            text: "清零"
-                            fill: "#FFF2CF"
-                            ink: "#8F6B20"
-                            implicitHeight: 34
-                            cornerRadius: 17
-                            Layout.preferredWidth: 82
-                            onClicked: {
-                                console.clearAll()
-                                root.showToast("已清零通道、播放与悬挂音符")
+                        Rectangle {
+                            id: channelOverview
+                            Layout.preferredWidth: 202
+                            Layout.preferredHeight: 38
+                            radius: 19
+                            color: channelArea.containsMouse ? "#EFF7FD" : "#F6FAFD"
+                            border.width: 1
+                            border.color: channelArea.containsMouse ? "#BBD8EA" : "#E1EDF6"
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 15
+                                anchors.rightMargin: 15
+                                spacing: 8
+
+                                Text {
+                                    text: "通道状态"
+                                    color: root.muted
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 10
+                                }
+                                Text {
+                                    text: console.channelCount
+                                    color: root.navy
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Rectangle {
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 16
+                                    color: "#DCE8F2"
+                                }
+
+                                Text {
+                                    text: "按下"
+                                    color: root.muted
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 10
+                                }
+                                Text {
+                                    text: root.activeChannelCount
+                                    color: root.activeChannelCount > 0 ? root.greenInk : root.muted
+                                    font.family: "Segoe UI"
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+
+                                Item { Layout.fillWidth: true }
+                            }
+
+                            MouseArea {
+                                id: channelArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.selectPage(1)
                             }
                         }
+
                         Rectangle {
-                            radius: 14
-                            color: console.serialConnected ? root.green : root.yellow
-                            Layout.preferredWidth: 94
+                            Layout.preferredWidth: statusChipText.implicitWidth + 30
                             Layout.preferredHeight: 34
+                            radius: 17
+                            color: console.serialConnected ? root.green : root.yellow
                             RowLayout {
                                 anchors.centerIn: parent
                                 spacing: 7
@@ -342,48 +394,15 @@ ApplicationWindow {
                                     color: console.serialConnected ? "#48A878" : "#D49A2E"
                                 }
                                 Text {
-                                    text: console.serialConnected ? "ONLINE" : "OFFLINE"
+                                    id: statusChipText
+                                    text: console.serialConnected
+                                        ? console.linkedPort + " 已连接"
+                                        : "自动扫描中"
                                     color: console.serialConnected ? root.greenInk : "#936B1D"
                                     font.family: "Segoe UI"
-                                    font.pixelSize: 9
+                                    font.pixelSize: 10
                                     font.weight: Font.Bold
-                                    font.letterSpacing: 0.7
                                 }
-                            }
-                        }
-
-                        Rectangle {
-                            visible: root.selectedPage === 0
-                            Layout.preferredWidth: 1
-                            Layout.preferredHeight: 40
-                            Layout.leftMargin: 4
-                            Layout.rightMargin: 4
-                            color: root.line
-                        }
-
-                        ColumnLayout {
-                            visible: root.selectedPage === 0
-                            Layout.alignment: Qt.AlignVCenter
-                            spacing: 0
-
-                            Image {
-                                source: "qrc:/qml/images/yasong_title.png"
-                                Layout.preferredWidth: 169
-                                Layout.preferredHeight: 44
-                                Layout.alignment: Qt.AlignRight
-                                fillMode: Image.PreserveAspectFit
-                                smooth: true
-                                mipmap: true
-                                Accessible.name: "雅颂风琴"
-                            }
-                            Text {
-                                text: "YASON ORGAN"
-                                color: root.muted
-                                font.family: "Segoe UI"
-                                font.pixelSize: 8
-                                font.letterSpacing: 2.2
-                                horizontalAlignment: Text.AlignRight
-                                Layout.alignment: Qt.AlignRight
                             }
                         }
                     }
