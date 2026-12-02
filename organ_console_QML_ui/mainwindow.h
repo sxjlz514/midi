@@ -1,11 +1,9 @@
 /**
  * @file mainwindow.h
- * @brief 主窗口：三模式切换 + 共享串口/映射表 + 调试回报开关。
+ * @brief 纯 QObject 后端：串口/MIDI/映射/回放/录制/OCF 转换，供 QML 调用。
  *
- * 模式：
- *   0 实时控制 — 外接 MIDI 设备 NoteOn/Off → 映射 → ON/OFF
- *   1 自动演奏 — 导入 SMF → MidiPlayer → ON/OFF
- *   2 直接控制 — 鼠标/电脑键盘 → ON/OFF（原 serial_test）
+ * 本类不再创建任何 QWidget 界面。文件选择、保存和错误提示由 QML
+ * (QtQuick.Dialogs) 负责；这里只接收 QUrl / 路径并返回结果字符串。
  */
 
 #ifndef MAINWINDOW_H
@@ -20,35 +18,26 @@
 #include "ocffile.h"
 #include "serialclient.h"
 
-#include <QMainWindow>
-#include <QTimer>
+#include <QObject>
 #include <QStringList>
+#include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
 
-class QCheckBox;
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QPlainTextEdit;
-class QPushButton;
 class QProcess;
-class QSlider;
-class QSpinBox;
-class QTabWidget;
-class QTableWidget;
 class QKeyEvent;
 class QEvent;
 
-class MainWindow : public QMainWindow
+class MainWindow : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool serialConnected READ serialConnected NOTIFY serialStateChanged)
     Q_PROPERTY(QString serialStatus READ serialStatus NOTIFY serialStateChanged)
     Q_PROPERTY(QString linkedPort READ linkedPort NOTIFY serialStateChanged)
     Q_PROPERTY(int baudRate READ baudRate NOTIFY serialStateChanged)
-    Q_PROPERTY(QStringList serialPortNames READ serialPortNames NOTIFY serialPortsChanged)
+    Q_PROPERTY(bool remoteDebug READ remoteDebug WRITE setRemoteDebug NOTIFY remoteDebugChanged)
     Q_PROPERTY(QStringList midiInputDevices READ midiInputDevices NOTIFY midiInputStateChanged)
     Q_PROPERTY(bool midiInputOpen READ midiInputOpen NOTIFY midiInputStateChanged)
     Q_PROPERTY(QString currentFile READ currentFile NOTIFY fileStateChanged)
@@ -59,28 +48,31 @@ class MainWindow : public QMainWindow
     Q_PROPERTY(int tempoPercent READ tempoPercent NOTIFY playbackStateChanged)
     Q_PROPERTY(QStringList logLines READ logLines NOTIFY logLinesChanged)
     Q_PROPERTY(QVariantList mappingRows READ mappingRows NOTIFY mappingRowsChanged)
+    Q_PROPERTY(int mappingStartNote READ mappingStartNote NOTIFY mappingRowsChanged)
+    Q_PROPERTY(int mappingEndNote READ mappingEndNote NOTIFY mappingRowsChanged)
     Q_PROPERTY(int channelCount READ channelCount NOTIFY channelCountChanged)
     Q_PROPERTY(bool recording READ recording NOTIFY recordingChanged)
     Q_PROPERTY(int recordWindowMs READ recordWindowMs NOTIFY recordingChanged)
     Q_PROPERTY(int recordDebounceMs READ recordDebounceMs NOTIFY recordingChanged)
     Q_PROPERTY(bool converting READ converting NOTIFY conversionStateChanged)
+    Q_PROPERTY(QString lastOcfPath READ lastOcfPath NOTIFY conversionStateChanged)
     Q_PROPERTY(QVariantList waterfallNotes READ waterfallNotes NOTIFY waterfallNotesChanged)
     Q_PROPERTY(bool virtualPlayback READ virtualPlayback WRITE setVirtualPlayback NOTIFY virtualPlaybackChanged)
     Q_PROPERTY(quint32 activeChannels READ activeChannels NOTIFY activeChannelsChanged)
     Q_PROPERTY(QVariantMap lastMidiEvent READ lastMidiEvent NOTIFY lastMidiEventChanged)
 
 public:
-    explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(QObject *parent = nullptr);
     ~MainWindow() override;
 
     bool serialConnected() const;
     QString serialStatus() const;
     QString linkedPort() const { return m_linkPort; }
     int baudRate() const { return m_baudRate; }
-    QStringList serialPortNames() const;
-    QStringList midiInputDevices() const;
+    bool remoteDebug() const { return m_debugEnabled; }
+    QStringList midiInputDevices() const { return m_midiDevices; }
     bool midiInputOpen() const;
-    QString currentFile() const;
+    QString currentFile() const { return m_currentFile; }
     qint64 positionMs() const { return m_positionMs; }
     qint64 durationMs() const { return m_durationMs; }
     bool playing() const;
@@ -88,11 +80,14 @@ public:
     int tempoPercent() const { return m_tempoPercent; }
     QStringList logLines() const { return m_logs; }
     QVariantList mappingRows() const;
+    int mappingStartNote() const { return m_mapping.midiNoteForChannel(1); }
+    int mappingEndNote() const { return m_mapping.midiNoteForChannel(m_mapping.channelCount()); }
     int channelCount() const { return m_mapping.channelCount(); }
     bool recording() const { return m_recorder.isRecording(); }
     int recordWindowMs() const { return m_recorder.windowMs(); }
     int recordDebounceMs() const { return m_recorder.debounceMs(); }
     bool converting() const { return m_converterProcess != nullptr; }
+    QString lastOcfPath() const { return m_lastOcfPath; }
     QVariantList waterfallNotes() const { return m_waterfallNotes; }
     bool virtualPlayback() const { return m_virtualPlayback; }
     /** 当前点亮的通道位图，bit0=通道1。 */
@@ -102,22 +97,28 @@ public:
 
     /** 瀑布流用：播放中返回播放器实时位置，避免仅依赖节拍通知。 */
     Q_INVOKABLE qint64 livePositionMs() const;
+
     Q_INVOKABLE void setVirtualPlayback(bool enabled);
+    Q_INVOKABLE void setRemoteDebug(bool enabled);
+    Q_INVOKABLE void clearAll();
 
     Q_INVOKABLE void refreshSerialPorts();
-    Q_INVOKABLE void toggleSerial(const QString &portName, int baudRate);
-    Q_INVOKABLE void setRemoteDebug(bool enabled);
     Q_INVOKABLE void setBaudRate(int baudRate);
     Q_INVOKABLE void refreshMidiInputs();
     Q_INVOKABLE void toggleMidiInput(int deviceIndex);
 
-    /** 把 QML 顶层窗口的键盘事件接到直接控制页（隐藏的 QWidget 窗口收不到焦点）。 */
+    /** 把 QML 顶层窗口的键盘事件接到直接控制页。 */
     void attachKeyHandler(QObject *window);
-    Q_INVOKABLE void chooseControlFile();
-    Q_INVOKABLE void convertMidiFile(const QString &mappingMode, int rangeStart,
-                                     int rangeEnd, int windowMs);
+
+    /** QML FileDialog 选中的本地文件。 */
+    Q_INVOKABLE bool loadControlFile(const QUrl &url);
+    /** QML FileDialog 选中的 MIDI；结果通过 conversionFinished 返回。 */
+    Q_INVOKABLE void convertMidiToOcf(const QUrl &inputUrl, const QString &mappingMode,
+                                      int rangeStart, int rangeEnd, int windowMs);
+    /** 读取当前/指定 OCF 的文本解析。 */
     Q_INVOKABLE QString readOcfText(const QString &path);
-    Q_INVOKABLE void chooseOcfToInspect();
+    Q_INVOKABLE QString readOcfFile(const QUrl &url);
+
     Q_INVOKABLE void play();
     Q_INVOKABLE void pause();
     Q_INVOKABLE void stop();
@@ -132,15 +133,15 @@ public:
     Q_INVOKABLE QString setChannelCount(int count);
     Q_INVOKABLE void setRecordWindowMs(int ms);
     Q_INVOKABLE void setRecordDebounceMs(int ms);
-    /**
-     * 开始录制，或停止并把结果存成 MIDI。
-     * 返回给界面提示的一句话。
-     */
-    Q_INVOKABLE QString toggleRecording();
+
+    /** 开始录制；返回给界面提示的一句话。 */
+    Q_INVOKABLE QString startRecording();
+    /** 停止录制并保存到 QML 选择的文件；取消保存时继续录制。 */
+    Q_INVOKABLE QString stopRecordingAndSave(const QUrl &url);
 
 signals:
     void serialStateChanged();
-    void serialPortsChanged();
+    void remoteDebugChanged();
     void midiInputStateChanged();
     void fileStateChanged();
     void playbackStateChanged();
@@ -157,87 +158,58 @@ signals:
     void lastMidiEventChanged();
 
 protected:
-    /** 仅「直接控制」模式：键盘按下 → ON（忽略 auto-repeat）。 */
-    void keyPressEvent(QKeyEvent *event) override;
-    /** 仅「直接控制」模式：键盘松开 → OFF。 */
-    void keyReleaseEvent(QKeyEvent *event) override;
     /** QML 顶层窗口：直接控制页的按键与失焦释放。 */
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
-    void refreshPortList();
     void scanForBoard();
     void onProbeFinished(const QString &portName, bool matched);
-    void toggleSerialPort();
     void onSerialBytes(const QString &text);
     void onSerialError(const QString &text);
     void onSerialConnectionChanged(bool connected);
-    void onDebugToggled(bool enabled);
     void onModeTabChanged(int index);
 
     void refreshMidiDevices();
-    void toggleMidiDevice();
     void onLiveNoteOn(int midiNote, int velocity);
     void onLiveNoteOff(int midiNote, int velocity);
 
-    void openMidiFile();
-    void convertMidiToOcf();
-    void inspectOcf();
-    void onPlay();
-    void onPause();
-    void onStop();
-    void onTempoChanged(int sliderValue);
     void onChannelCommand(int channel, bool on);
+    void onBitmapCommand(quint32 bitmap);
     void onUnmappedNote(int midiNote, bool on);
     void onPlayerFinished();
     void onPositionChanged(qint64 ms);
-    void onBitmapCommand(quint32 bitmap);
 
     void onDirectPressed(int channel);
     void onDirectReleased(int channel);
     void onAllOffClicked();
     void onResetMapping();
-    void onMappingCellChanged(int row, int column);
     /** 聚合器发出 ST 快照时写日志（仅调试开）。 */
     void onSnapshotSent(quint32 bitmap, quint16 seq);
-    /** 主板 @OK 回报。 */
     void onFrameAcked(quint16 seq);
-    /** 主板 @ERR 回报。 */
     void onFrameRejected(quint16 seq, int code);
-    /** 超时或拒绝后的重发。 */
     void onFrameRetry(quint16 seq, int attempt);
-    /** 达到最大重试次数仍失败。 */
     void onTransmissionFailed(quint16 seq, quint32 bitmap);
 
 private:
-    void setupUi();
-    QWidget *buildRealtimePage();
-    QWidget *buildAutoPlayPage();
-    QWidget *buildDirectPage();
-    void rebuildMappingTable();
     void rebuildWaterfallNotes();
-    bool loadControlFile(const QString &path);
-    /** 设置文件路径：优先程序目录下 setting.txt，写不了则用用户配置目录。 */
+    bool loadControlFilePath(const QString &path);
+    void notifyMappingChanged();
     QString settingsFilePath(bool forWrite) const;
     void loadSettings();
     void saveSettings() const;
     void startOcfConversion(const QString &inputPath, const QString &mappingMode,
                             int rangeStart, int rangeEnd, int windowMs);
-    void updatePlayUi();
-    void updateLiveUi();
-    void highlightChannel(int channel, bool on);
-    bool sendChannel(int channel, bool on);
     void appendLog(const QString &text);
     int keyToChannel(int key) const;
-    /** 直接控制键盘辅助：处理成功返回 true，事件不再下传。 */
     bool handleDirectKeyPress(QKeyEvent *event);
     bool handleDirectKeyRelease(QKeyEvent *event);
-    /** 松开所有仍按住的直接控制键（切页/窗口失焦时）。 */
+    /** 松开所有仍按住的直接控制键。 */
     void releaseHeldKeys();
-    /** 清空实时通道点亮状态。 */
+    bool sendChannel(int channel, bool on);
+    void highlightChannel(int channel, bool on);
     void clearActiveChannels();
-    /** 记录最近一次外部 MIDI 输入，供实时页展示。 */
     void updateLastMidiEvent(int midiNote, int velocity, bool on);
+    static QString localPathFromUrl(const QUrl &url);
     static QString formatMs(qint64 ms);
 
     SerialClient *m_serial = nullptr;           /**< 主板 COM */
@@ -247,66 +219,32 @@ private:
     KeyMapping m_mapping;                       /**< 音高↔通道 */
     PerformanceRecorder m_recorder;             /**< 演奏录制 */
 
-    QComboBox *m_portCombo = nullptr;
-    QComboBox *m_baudCombo = nullptr;
-    QPushButton *m_refreshPortBtn = nullptr;
-    QPushButton *m_connectBtn = nullptr;
-    QLabel *m_serialStatus = nullptr;
-    QCheckBox *m_debugCheck = nullptr;  /**< 同步下位机 DEBUG ON/OFF */
-    QTabWidget *m_modeTabs = nullptr;
+    QStringList m_midiDevices; /**< 缓存的 MIDI 输入设备名 */
+    QVector<bool> m_keyHeld;   /**< 键盘按住防连发 */
 
-    QComboBox *m_midiDevCombo = nullptr;
-    QPushButton *m_refreshMidiBtn = nullptr;
-    QPushButton *m_openMidiBtn = nullptr;
-    QLabel *m_liveHint = nullptr;
-
-    QLineEdit *m_fileEdit = nullptr;
-    QPushButton *m_openFileBtn = nullptr;
-    QPushButton *m_playBtn = nullptr;
-    QPushButton *m_pauseBtn = nullptr;
-    QPushButton *m_stopBtn = nullptr;
-    QPushButton *m_convertOcfBtn = nullptr;
-    QPushButton *m_inspectOcfBtn = nullptr;
-    QLabel *m_timeLabel = nullptr;
-    QSlider *m_tempoSlider = nullptr;
-    QLabel *m_tempoLabel = nullptr;
-    QComboBox *m_ocfMappingCombo = nullptr;
-    QSpinBox *m_ocfRangeStart = nullptr;
-    QSpinBox *m_ocfRangeEnd = nullptr;
-    QSpinBox *m_ocfWindowMs = nullptr;
-
-    QVector<QPushButton *> m_directButtons; /**< 直接控制 16 键 */
-    QVector<bool> m_keyHeld;                /**< 键盘按住防连发 */
-
-    QTableWidget *m_mapTable = nullptr;
-    QPushButton *m_resetMapBtn = nullptr;
-    QPlainTextEdit *m_logEdit = nullptr;
-    QPushButton *m_allOffBtn = nullptr;
-
-    bool m_blockMapEdit = false; /**< 刷新表格时忽略 cellChanged */
     bool m_loadingSettings = false; /**< 加载 setting.txt 时禁止回写 */
-    bool m_debugEnabled = false; /**< 与复选框一致：是否显示 RX/TX 热路径日志 */
+    bool m_debugEnabled = false;    /**< 调试回报开关 */
+    bool m_virtualPlayback = false; /**< 虚拟演奏：不连串口也可播瀑布流 */
+    bool m_probeBusy = false;
     qint64 m_durationMs = 0;
     qint64 m_positionMs = 0;
     int m_tempoPercent = 100;
     int m_activeMode = -1;
+    int m_baudRate = 115200;
+    quint32 m_activeChannels = 0; /**< 当前点亮通道位图 */
     QStringList m_logs;
-    QProcess *m_converterProcess = nullptr;
-    bool m_logNotifyPending = false;
-
+    QString m_currentFile;
+    QString m_lastOcfPath;
+    QString m_linkPort;
+    QStringList m_probeQueue;
+    QVariantList m_waterfallNotes;
+    QVariantMap m_lastMidiEvent;
     QVector<MidiNoteEvent> m_controlEvents;
     QVector<OcfFrame> m_controlFrames;
     bool m_controlIsOcf = false;
-    QVariantList m_waterfallNotes;
-    bool m_virtualPlayback = false; /**< 虚拟演奏：不连串口也可播瀑布流 */
-    quint32 m_activeChannels = 0;   /**< 当前点亮通道位图 */
-    QVariantMap m_lastMidiEvent;    /**< 最近外部 MIDI 输入 */
-
+    QProcess *m_converterProcess = nullptr;
+    bool m_logNotifyPending = false;
     QTimer m_scanTimer;
-    QStringList m_probeQueue;
-    QString m_linkPort;
-    int m_baudRate = 115200;
-    bool m_probeBusy = false;
     QObject *m_keyTarget = nullptr; /**< QML 顶层窗口（不拥有） */
 };
 

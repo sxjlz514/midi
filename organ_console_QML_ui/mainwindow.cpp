@@ -1,6 +1,6 @@
 /**
  * @file mainwindow.cpp
- * @brief 三模式 UI 与串口/MIDI/回放的接线。
+ * @brief 纯 QObject 后端实现：串口、MIDI、映射、回放、录制与 OCF 转换。
  */
 
 #include "mainwindow.h"
@@ -8,45 +8,28 @@
 #include "midiparser.h"
 #include "ocffile.h"
 
-#include <QCheckBox>
-#include <QComboBox>
 #include <QCoreApplication>
-#include <QDialog>
+#include <QDateTime>
 #include <QDir>
 #include <QEvent>
 #include <QFile>
-#include <QFileDialog>
 #include <QFileInfo>
-#include <QGridLayout>
-#include <QGroupBox>
 #include <QHash>
-#include <QHBoxLayout>
-#include <QHeaderView>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QLineEdit>
-#include <QMessageBox>
-#include <QPlainTextEdit>
 #include <QPointer>
-#include <QDateTime>
 #include <QProcess>
-#include <QPushButton>
-#include <QtConcurrent>
-#include <QStandardPaths>
 #include <QSerialPort>
 #include <QSerialPortInfo>
 #include <QSet>
-#include <QSlider>
-#include <QSpinBox>
-#include <QTabWidget>
-#include <QTableWidget>
+#include <QStandardPaths>
 #include <QStringConverter>
 #include <QTextStream>
+#include <QUrl>
 #include <QVariantMap>
-#include <QVBoxLayout>
+#include <QtConcurrent>
 
-MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent)
+MainWindow::MainWindow(QObject *parent)
+    : QObject(parent)
     , m_serial(new SerialClient(this))
     , m_aggregator(new KeyStateAggregator(m_serial, this))
     , m_midiIn(new MidiInputDevice(this))
@@ -57,16 +40,13 @@ MainWindow::MainWindow(QWidget *parent)
     m_aggregator->setWindowMs(KeyStateAggregator::kDefaultWindowMs);
     m_aggregator->setChannelLimit(m_mapping.channelCount());
 
-    setupUi();
     loadSettings();
-    rebuildMappingTable();
-    refreshPortList();
     refreshMidiDevices();
+
     m_scanTimer.setInterval(1200);
     connect(&m_scanTimer, &QTimer::timeout, this, &MainWindow::scanForBoard);
     m_scanTimer.start();
-    updatePlayUi();
-    updateLiveUi();
+
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this]() { saveSettings(); });
 
     connect(m_serial, &SerialClient::bytesReceived, this, &MainWindow::onSerialBytes);
@@ -96,11 +76,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_player, &MidiPlayer::bitmapCommand, this, &MainWindow::onBitmapCommand);
     connect(m_player, &MidiPlayer::unmappedNote, this, &MainWindow::onUnmappedNote);
     connect(m_player, &MidiPlayer::finished, this, &MainWindow::onPlayerFinished);
-    connect(m_player, &MidiPlayer::stopped, this, &MainWindow::updatePlayUi);
+    connect(m_player, &MidiPlayer::stopped, this, [this]() { emit playbackStateChanged(); });
     connect(m_player, &MidiPlayer::positionChanged, this, &MainWindow::onPositionChanged);
 
-    setWindowTitle(QStringLiteral("管风琴控制台 — 短窗聚合 / 单帧位图"));
-    resize(960, 720);
+    appendLog(QStringLiteral(
+        "QML 后端已就绪：短窗聚合 %1 ms → @ST 位图帧；默认映射 C3(48) 起。")
+                  .arg(KeyStateAggregator::kDefaultWindowMs));
 }
 
 MainWindow::~MainWindow()
@@ -124,28 +105,9 @@ QString MainWindow::serialStatus() const
     return m_serial->isOpen() ? QStringLiteral("已连接") : QStringLiteral("未连接");
 }
 
-QStringList MainWindow::serialPortNames() const
-{
-    QStringList names;
-    for (int i = 0; i < m_portCombo->count(); ++i) {
-        names.push_back(m_portCombo->itemData(i).toString());
-    }
-    return names;
-}
-
-QStringList MainWindow::midiInputDevices() const
-{
-    return m_midiIn->listDevices();
-}
-
 bool MainWindow::midiInputOpen() const
 {
     return m_midiIn->isOpen();
-}
-
-QString MainWindow::currentFile() const
-{
-    return m_fileEdit->text();
 }
 
 bool MainWindow::playing() const
@@ -192,7 +154,7 @@ QString MainWindow::settingsFilePath(bool forWrite) const
         return QDir(configDir).filePath(QStringLiteral("setting.txt"));
     }
 
-    // 写入：优先程序目录（便携/安装到用户目录）；Program Files 等无写权限时回退到用户配置目录。
+    // 写入：优先程序目录；Program Files 等无写权限时回退到用户配置目录。
     {
         QFile probe(besideExe);
         if (probe.open(QIODevice::WriteOnly | QIODevice::Append)) {
@@ -222,7 +184,7 @@ void MainWindow::loadSettings()
     in.setCodec("UTF-8");
 #endif
     while (!in.atEnd()) {
-        QString line = in.readLine().trimmed();
+        const QString line = in.readLine().trimmed();
         if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) {
             continue;
         }
@@ -255,21 +217,12 @@ void MainWindow::loadSettings()
     const int baud = kv.value(QStringLiteral("BaudRate")).toInt(&ok);
     if (ok && baud > 0) {
         m_baudRate = baud;
-        if (m_baudCombo) {
-            const int idx = m_baudCombo->findText(QString::number(baud));
-            if (idx >= 0) {
-                m_baudCombo->setCurrentIndex(idx);
-            }
-        }
     }
 
     const int tempo = kv.value(QStringLiteral("TempoPercent")).toInt(&ok);
     if (ok && tempo >= 25 && tempo <= 200) {
         m_tempoPercent = tempo;
         m_player->setTempoScale(tempo / 100.0);
-        if (m_tempoSlider) {
-            m_tempoSlider->setValue(tempo);
-        }
     }
 
     const int winMs = kv.value(QStringLiteral("RecordWindowMs")).toInt(&ok);
@@ -285,10 +238,16 @@ void MainWindow::loadSettings()
     m_virtualPlayback = (virt == QLatin1String("1") || virt == QLatin1String("true")
                          || virt == QLatin1String("yes") || virt == QLatin1String("on"));
 
+    const QString debug = kv.value(QStringLiteral("RemoteDebug")).trimmed().toLower();
+    m_debugEnabled = (debug == QLatin1String("1") || debug == QLatin1String("true")
+                      || debug == QLatin1String("yes") || debug == QLatin1String("on"));
+
     m_loadingSettings = false;
 
     emit channelCountChanged();
+    emit mappingRowsChanged();
     emit serialStateChanged();
+    emit remoteDebugChanged();
     emit playbackStateChanged();
     emit recordingChanged();
     emit virtualPlaybackChanged();
@@ -325,6 +284,7 @@ void MainWindow::saveSettings() const
     out << "RecordWindowMs=" << m_recorder.windowMs() << '\n';
     out << "RecordDebounceMs=" << m_recorder.debounceMs() << '\n';
     out << "VirtualPlayback=" << (m_virtualPlayback ? 1 : 0) << '\n';
+    out << "RemoteDebug=" << (m_debugEnabled ? 1 : 0) << '\n';
     out << "Mapping=" << mapNotes.join(QLatin1Char(',')) << '\n';
     file.close();
 }
@@ -418,28 +378,32 @@ void MainWindow::rebuildWaterfallNotes()
 
 void MainWindow::refreshSerialPorts()
 {
-    refreshPortList();
-}
-
-void MainWindow::toggleSerial(const QString &portName, int baudRate)
-{
     if (m_serial->isOpen()) {
-        toggleSerialPort();
+        appendLog(QStringLiteral("主板已连接 %1，无需重新扫描。").arg(m_linkPort));
         return;
     }
-    const int portIndex = m_portCombo->findData(portName);
-    if (portIndex < 0) {
-        appendLog(QStringLiteral("请选择一个可用串口。"));
+    if (m_probeBusy) {
+        appendLog(QStringLiteral("正在探测串口，请稍候…"));
         return;
     }
-    m_portCombo->setCurrentIndex(portIndex);
-    m_baudCombo->setCurrentText(QString::number(baudRate));
-    toggleSerialPort();
+    m_probeQueue.clear();
+    appendLog(QStringLiteral("重新扫描串口…"));
+    scanForBoard();
 }
 
 void MainWindow::setRemoteDebug(bool enabled)
 {
-    m_debugCheck->setChecked(enabled);
+    if (m_debugEnabled == enabled) {
+        return;
+    }
+    m_debugEnabled = enabled;
+    if (m_serial->isOpen()) {
+        m_serial->sendRemoteDebug(enabled);
+    }
+    appendLog(enabled ? QStringLiteral("调试回报：开（主板回传 STATUS/CAN/KEY）")
+                      : QStringLiteral("调试回报：关（仅指令下发）"));
+    emit remoteDebugChanged();
+    saveSettings();
 }
 
 void MainWindow::refreshMidiInputs()
@@ -450,88 +414,111 @@ void MainWindow::refreshMidiInputs()
 void MainWindow::toggleMidiInput(int deviceIndex)
 {
     if (m_midiIn->isOpen()) {
-        toggleMidiDevice();
+        m_midiIn->closeDevice();
+        if (m_recorder.isRecording()) {
+            m_recorder.releaseOpenNotes();
+        }
+        if (m_serial->isOpen()) {
+            m_aggregator->allOffFlush();
+        } else {
+            m_aggregator->resetLocal();
+        }
+        clearActiveChannels();
+        appendLog(QStringLiteral("MIDI 输入已关闭，并刷出全关位图。"));
+        emit midiInputStateChanged();
         return;
     }
-    if (deviceIndex >= 0 && deviceIndex < m_midiDevCombo->count()) {
-        m_midiDevCombo->setCurrentIndex(deviceIndex);
+
+    if (deviceIndex < 0 || deviceIndex >= m_midiDevices.size()) {
+        appendLog(QStringLiteral("请选择一个可用的 MIDI 输入设备。"));
+        return;
     }
-    toggleMidiDevice();
+    if (m_midiIn->openDevice(deviceIndex)) {
+        appendLog(m_serial->isOpen()
+                      ? QStringLiteral("已打开 MIDI：%1").arg(m_midiDevices.at(deviceIndex))
+                      : QStringLiteral("已打开 MIDI：%1（主板未连接，仅本地监听）")
+                            .arg(m_midiDevices.at(deviceIndex)));
+    }
+    emit midiInputStateChanged();
 }
 
-void MainWindow::chooseControlFile()
+void MainWindow::setVirtualPlayback(bool enabled)
 {
-    openMidiFile();
+    if (m_virtualPlayback == enabled) {
+        return;
+    }
+    m_virtualPlayback = enabled;
+    emit virtualPlaybackChanged();
+    appendLog(enabled ? QStringLiteral("虚拟演奏：开（可不连串口，仅瀑布流预览）")
+                      : QStringLiteral("虚拟演奏：关"));
+    saveSettings();
 }
 
-void MainWindow::convertMidiFile(const QString &mappingMode, int rangeStart,
-                                 int rangeEnd, int windowMs)
+void MainWindow::clearAll()
 {
-    const int mappingIndex = m_ocfMappingCombo->findData(mappingMode);
-    if (mappingIndex >= 0) {
-        m_ocfMappingCombo->setCurrentIndex(mappingIndex);
+    m_player->stop();
+    if (m_recorder.isRecording()) {
+        m_recorder.releaseOpenNotes();
     }
-    m_ocfRangeStart->setValue(rangeStart);
-    m_ocfRangeEnd->setValue(rangeEnd);
-    m_ocfWindowMs->setValue(windowMs);
-    convertMidiToOcf();
-}
-
-QString MainWindow::readOcfText(const QString &requestedPath)
-{
-    QString path = requestedPath;
-    if (path.isEmpty()) {
-        const QString loadedPath = m_fileEdit->text();
-        if (QFileInfo(loadedPath).suffix().compare(QStringLiteral("ocf"), Qt::CaseInsensitive) == 0
-            && QFileInfo::exists(loadedPath)) {
-            path = loadedPath;
-        } else {
-            QString initialDir = QFileInfo(loadedPath).exists()
-                ? QFileInfo(loadedPath).absolutePath()
-                : QCoreApplication::applicationDirPath();
-            const QString convertedDir = QDir(initialDir).filePath(QStringLiteral("converted"));
-            if (QDir(convertedDir).exists()) {
-                initialDir = convertedDir;
-            }
-            path = QFileDialog::getOpenFileName(
-                nullptr, QStringLiteral("选择要查看的 OCF"), initialDir,
-                QStringLiteral("OCF 位图流 (*.ocf);;All (*.*)"));
-        }
+    releaseHeldKeys();
+    if (m_serial->isOpen()) {
+        m_aggregator->allOffFlush();
+    } else {
+        m_aggregator->resetLocal();
     }
-    if (path.isEmpty()) {
-        return QString();
-    }
-    OcfData data;
-    QString error;
-    if (!OcfFile::readFile(path, data, error)) {
-        return QStringLiteral("OCF 解析失败：%1").arg(error);
-    }
-    return OcfFile::toText(data, path);
-}
-
-void MainWindow::chooseOcfToInspect()
-{
-    inspectOcf();
+    clearActiveChannels();
+    m_lastMidiEvent.clear();
+    m_positionMs = 0;
+    emit lastMidiEventChanged();
+    emit playbackPositionChanged();
+    emit playbackStateChanged();
+    appendLog(QStringLiteral("已清零：停止播放、松开按键、刷新全关位图。"));
 }
 
 void MainWindow::play()
 {
-    onPlay();
+    if (m_currentFile.isEmpty()) {
+        appendLog(QStringLiteral("请先载入 MIDI 或 OCF 文件。"));
+        return;
+    }
+    if (!m_serial->isOpen() && !m_virtualPlayback) {
+        appendLog(QStringLiteral("请先连接主板，或勾选「虚拟演奏」。"));
+        return;
+    }
+    m_player->play();
+    emit playbackStateChanged();
+    appendLog(m_virtualPlayback && !m_serial->isOpen()
+                  ? QStringLiteral("开始虚拟演奏（瀑布流预览）。")
+                  : QStringLiteral("开始自动演奏。"));
 }
 
 void MainWindow::pause()
 {
-    onPause();
+    m_player->pause();
+    emit playbackStateChanged();
 }
 
 void MainWindow::stop()
 {
-    onStop();
+    m_player->stop();
+    if (m_serial->isOpen()) {
+        m_aggregator->allOffFlush();
+    } else {
+        m_aggregator->resetLocal();
+    }
+    clearActiveChannels();
+    m_positionMs = 0;
+    emit playbackPositionChanged();
+    emit playbackStateChanged();
 }
 
 void MainWindow::setTempo(int percent)
 {
-    m_tempoSlider->setValue(qBound(25, percent, 200));
+    percent = qBound(25, percent, 200);
+    m_tempoPercent = percent;
+    m_player->setTempoScale(percent / 100.0);
+    emit playbackStateChanged();
+    saveSettings();
 }
 
 void MainWindow::pressChannel(int channel)
@@ -546,7 +533,14 @@ void MainWindow::releaseChannel(int channel)
 
 void MainWindow::allOff()
 {
-    onAllOffClicked();
+    m_recorder.releaseOpenNotes();
+    if (m_serial->isOpen()) {
+        m_aggregator->allOffFlush();
+    } else {
+        m_aggregator->resetLocal();
+    }
+    clearActiveChannels();
+    appendLog(QStringLiteral("已发送全关位图。"));
 }
 
 QString MainWindow::setMappingNote(int channel, int midiNote)
@@ -560,7 +554,7 @@ QString MainWindow::setMappingNote(int channel, int midiNote)
         }
     }
     m_mapping.setChannelMidiNote(channel, midiNote);
-    rebuildMappingTable();
+    notifyMappingChanged();
     saveSettings();
     return QString();
 }
@@ -570,6 +564,12 @@ void MainWindow::resetMapping()
     onResetMapping();
 }
 
+void MainWindow::notifyMappingChanged()
+{
+    emit mappingRowsChanged();
+    rebuildWaterfallNotes();
+}
+
 void MainWindow::activateMode(int modeIndex)
 {
     if (modeIndex < -1 || modeIndex > 2 || modeIndex == m_activeMode) {
@@ -577,279 +577,6 @@ void MainWindow::activateMode(int modeIndex)
     }
     m_activeMode = modeIndex;
     onModeTabChanged(modeIndex);
-}
-
-void MainWindow::setupUi()
-{
-    auto *central = new QWidget(this);
-    setCentralWidget(central);
-    auto *root = new QVBoxLayout(central);
-
-    auto *serialBox = new QGroupBox(QStringLiteral("串口与调试"), central);
-    auto *serialLay = new QHBoxLayout(serialBox);
-    m_portCombo = new QComboBox(serialBox);
-    m_portCombo->setMinimumWidth(160);
-    m_baudCombo = new QComboBox(serialBox);
-    m_baudCombo->addItems({QStringLiteral("115200"), QStringLiteral("57600"),
-                           QStringLiteral("9600"), QStringLiteral("921600")});
-    m_baudCombo->setCurrentText(QStringLiteral("115200"));
-    m_refreshPortBtn = new QPushButton(QStringLiteral("刷新"), serialBox);
-    m_connectBtn = new QPushButton(QStringLiteral("打开串口"), serialBox);
-    m_serialStatus = new QLabel(QStringLiteral("未连接"), serialBox);
-    m_debugCheck = new QCheckBox(QStringLiteral("调试回报"), serialBox);
-    m_debugCheck->setToolTip(QStringLiteral(
-        "开启后主板回显 STATUS/CAN/KEY；关闭后仅下发指令（需烧录带 DEBUG 命令的固件）。"));
-    m_debugCheck->setChecked(false);
-    m_allOffBtn = new QPushButton(QStringLiteral("ALL_OFF"), serialBox);
-
-    serialLay->addWidget(new QLabel(QStringLiteral("端口:"), serialBox));
-    serialLay->addWidget(m_portCombo);
-    serialLay->addWidget(new QLabel(QStringLiteral("波特率:"), serialBox));
-    serialLay->addWidget(m_baudCombo);
-    serialLay->addWidget(m_refreshPortBtn);
-    serialLay->addWidget(m_connectBtn);
-    serialLay->addWidget(m_debugCheck);
-    serialLay->addWidget(m_allOffBtn);
-    serialLay->addWidget(m_serialStatus, 1);
-
-    connect(m_refreshPortBtn, &QPushButton::clicked, this, &MainWindow::refreshPortList);
-    connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::toggleSerialPort);
-    connect(m_debugCheck, &QCheckBox::toggled, this, &MainWindow::onDebugToggled);
-    connect(m_allOffBtn, &QPushButton::clicked, this, &MainWindow::onAllOffClicked);
-    root->addWidget(serialBox);
-
-    m_modeTabs = new QTabWidget(central);
-    m_modeTabs->addTab(buildRealtimePage(), QStringLiteral("1. 实时控制"));
-    m_modeTabs->addTab(buildAutoPlayPage(), QStringLiteral("2. 自动演奏"));
-    m_modeTabs->addTab(buildDirectPage(), QStringLiteral("3. 直接控制"));
-    connect(m_modeTabs, &QTabWidget::currentChanged, this, &MainWindow::onModeTabChanged);
-    root->addWidget(m_modeTabs);
-
-    auto *mapBox = new QGroupBox(
-        QStringLiteral("键位映射（MIDI 音高 ↔ 通道；实时与自动共用）"), central);
-    auto *mapLay = new QVBoxLayout(mapBox);
-    m_mapTable = new QTableWidget(m_mapping.channelCount(), 4, mapBox);
-    m_mapTable->setHorizontalHeaderLabels({
-        QStringLiteral("通道"), QStringLiteral("从板"),
-        QStringLiteral("MIDI音高"), QStringLiteral("音名")
-    });
-    m_mapTable->horizontalHeader()->setStretchLastSection(true);
-    m_mapTable->verticalHeader()->setVisible(false);
-    m_mapTable->setMaximumHeight(260);
-    mapLay->addWidget(m_mapTable);
-    m_resetMapBtn = new QPushButton(QStringLiteral("恢复默认半音阶（C3=48 起）"), mapBox);
-    mapLay->addWidget(m_resetMapBtn);
-    connect(m_mapTable, &QTableWidget::cellChanged, this, &MainWindow::onMappingCellChanged);
-    connect(m_resetMapBtn, &QPushButton::clicked, this, &MainWindow::onResetMapping);
-    root->addWidget(mapBox);
-
-    m_logEdit = new QPlainTextEdit(central);
-    m_logEdit->setReadOnly(true);
-    m_logEdit->setMaximumBlockCount(800);
-    m_logEdit->setPlaceholderText(QStringLiteral("日志（调试开启时显示热路径收发）"));
-    root->addWidget(m_logEdit, 1);
-
-    appendLog(QStringLiteral(
-        "短窗聚合 %1 ms → @ST 位图帧；CAN 单帧广播。默认映射从 C3(48) 起（16 键到 D#4(63)）。")
-                  .arg(KeyStateAggregator::kDefaultWindowMs));
-}
-
-QWidget *MainWindow::buildRealtimePage()
-{
-    auto *page = new QWidget;
-    auto *lay = new QVBoxLayout(page);
-    auto *row = new QHBoxLayout();
-    m_midiDevCombo = new QComboBox(page);
-    m_refreshMidiBtn = new QPushButton(QStringLiteral("刷新设备"), page);
-    m_openMidiBtn = new QPushButton(QStringLiteral("打开 MIDI 输入"), page);
-    row->addWidget(new QLabel(QStringLiteral("MIDI 输入:"), page));
-    row->addWidget(m_midiDevCombo, 1);
-    row->addWidget(m_refreshMidiBtn);
-    row->addWidget(m_openMidiBtn);
-    lay->addLayout(row);
-    m_liveHint = new QLabel(
-        QStringLiteral("插入 USB MIDI 键盘后刷新。NoteOn/Off 经映射表转为 ON/OFF。"
-                       "Windows 使用 winmm。请先打开主板串口。"),
-        page);
-    m_liveHint->setWordWrap(true);
-    lay->addWidget(m_liveHint);
-    lay->addStretch(1);
-    connect(m_refreshMidiBtn, &QPushButton::clicked, this, &MainWindow::refreshMidiDevices);
-    connect(m_openMidiBtn, &QPushButton::clicked, this, &MainWindow::toggleMidiDevice);
-    return page;
-}
-
-QWidget *MainWindow::buildAutoPlayPage()
-{
-    auto *page = new QWidget;
-    auto *lay = new QVBoxLayout(page);
-    auto *fileRow = new QHBoxLayout();
-    m_fileEdit = new QLineEdit(page);
-    m_fileEdit->setReadOnly(true);
-    m_openFileBtn = new QPushButton(QStringLiteral("打开 MIDI / OCF…"), page);
-    fileRow->addWidget(m_fileEdit, 1);
-    fileRow->addWidget(m_openFileBtn);
-    lay->addLayout(fileRow);
-
-    auto *ctrl = new QHBoxLayout();
-    m_playBtn = new QPushButton(QStringLiteral("播放"), page);
-    m_pauseBtn = new QPushButton(QStringLiteral("暂停"), page);
-    m_stopBtn = new QPushButton(QStringLiteral("停止"), page);
-    m_timeLabel = new QLabel(QStringLiteral("00:00.000 / 00:00.000"), page);
-    ctrl->addWidget(m_playBtn);
-    ctrl->addWidget(m_pauseBtn);
-    ctrl->addWidget(m_stopBtn);
-    ctrl->addWidget(m_timeLabel, 1);
-    lay->addLayout(ctrl);
-
-    auto *tempoRow = new QHBoxLayout();
-    m_tempoSlider = new QSlider(Qt::Horizontal, page);
-    m_tempoSlider->setRange(25, 200);
-    m_tempoSlider->setValue(100);
-    m_tempoLabel = new QLabel(QStringLiteral("1.00x"), page);
-    tempoRow->addWidget(new QLabel(QStringLiteral("速度:"), page));
-    tempoRow->addWidget(m_tempoSlider, 1);
-    tempoRow->addWidget(m_tempoLabel);
-    lay->addLayout(tempoRow);
-
-    auto *ocfBox = new QGroupBox(QStringLiteral("MIDI → OCF 位图流"), page);
-    auto *ocfRow = new QHBoxLayout(ocfBox);
-    m_ocfMappingCombo = new QComboBox(ocfBox);
-    m_ocfMappingCombo->addItem(QStringLiteral("范围外忽略"), QStringLiteral("range"));
-    m_ocfMappingCombo->addItem(QStringLiteral("取余循环"), QStringLiteral("wrap"));
-    m_ocfRangeStart = new QSpinBox(ocfBox);
-    m_ocfRangeStart->setRange(0, 127);
-    m_ocfRangeStart->setValue(60);
-    m_ocfRangeStart->setPrefix(QStringLiteral("起音 "));
-    m_ocfRangeEnd = new QSpinBox(ocfBox);
-    m_ocfRangeEnd->setRange(0, 127);
-    m_ocfRangeEnd->setValue(91);
-    m_ocfRangeEnd->setPrefix(QStringLiteral("止音 "));
-    m_ocfWindowMs = new QSpinBox(ocfBox);
-    m_ocfWindowMs->setRange(1, 1000);
-    m_ocfWindowMs->setValue(30);
-    m_ocfWindowMs->setSuffix(QStringLiteral(" ms"));
-    m_convertOcfBtn = new QPushButton(QStringLiteral("选择 MIDI 并转换"), ocfBox);
-    m_inspectOcfBtn = new QPushButton(QStringLiteral("查看 OCF 文本"), ocfBox);
-    ocfRow->addWidget(new QLabel(QStringLiteral("映射:"), ocfBox));
-    ocfRow->addWidget(m_ocfMappingCombo);
-    ocfRow->addWidget(m_ocfRangeStart);
-    ocfRow->addWidget(m_ocfRangeEnd);
-    ocfRow->addWidget(new QLabel(QStringLiteral("聚合窗:"), ocfBox));
-    ocfRow->addWidget(m_ocfWindowMs);
-    ocfRow->addWidget(m_convertOcfBtn);
-    ocfRow->addWidget(m_inspectOcfBtn);
-    lay->addWidget(ocfBox);
-    lay->addStretch(1);
-
-    connect(m_openFileBtn, &QPushButton::clicked, this, &MainWindow::openMidiFile);
-    connect(m_convertOcfBtn, &QPushButton::clicked, this, &MainWindow::convertMidiToOcf);
-    connect(m_inspectOcfBtn, &QPushButton::clicked, this, &MainWindow::inspectOcf);
-    connect(m_playBtn, &QPushButton::clicked, this, &MainWindow::onPlay);
-    connect(m_pauseBtn, &QPushButton::clicked, this, &MainWindow::onPause);
-    connect(m_stopBtn, &QPushButton::clicked, this, &MainWindow::onStop);
-    connect(m_tempoSlider, &QSlider::valueChanged, this, &MainWindow::onTempoChanged);
-    return page;
-}
-
-QWidget *MainWindow::buildDirectPage()
-{
-    auto *page = new QWidget;
-    auto *lay = new QVBoxLayout(page);
-    auto *hint = new QLabel(
-        QStringLiteral("鼠标按住按钮或键盘：1-0→通道1-10，Q-P→11-20，"
-                       "A-L→21-29，Z-C→30-32。"),
-        page);
-    hint->setWordWrap(true);
-    lay->addWidget(hint);
-
-    auto *grid = new QGridLayout();
-    m_directButtons.clear();
-    for (int i = 0; i < m_mapping.channelCount(); ++i) {
-        const int ch = i + 1;
-        auto *btn = new QPushButton(QString::number(ch), page);
-        btn->setMinimumSize(64, 48);
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 16px; font-weight: bold; }"
-            "QPushButton:pressed { background-color: #4CAF50; color: white; }"));
-        connect(btn, &QPushButton::pressed, this, [this, ch]() { onDirectPressed(ch); });
-        connect(btn, &QPushButton::released, this, [this, ch]() { onDirectReleased(ch); });
-        grid->addWidget(btn, i / 4, i % 4);
-        m_directButtons.push_back(btn);
-    }
-    lay->addLayout(grid);
-    lay->addStretch(1);
-    return page;
-}
-
-void MainWindow::rebuildMappingTable()
-{
-    m_blockMapEdit = true;
-    m_mapTable->setRowCount(m_mapping.channelCount());
-    for (int i = 0; i < m_mapping.channelCount(); ++i) {
-        const PitchMapEntry &e = m_mapping.entries().at(i);
-        const QString board = KeyMapping::boardNameForChannel(e.channel);
-        auto setCell = [&](int col, const QString &text, bool editable) {
-            QTableWidgetItem *item = m_mapTable->item(i, col);
-            if (!item) {
-                item = new QTableWidgetItem;
-                m_mapTable->setItem(i, col, item);
-            }
-            item->setText(text);
-            Qt::ItemFlags flags = item->flags();
-            if (editable) {
-                flags |= Qt::ItemIsEditable;
-            } else {
-                flags &= ~Qt::ItemIsEditable;
-            }
-            item->setFlags(flags);
-        };
-        setCell(0, QString::number(e.channel), false);
-        setCell(1, board, false);
-        setCell(2, QString::number(e.midiNote), true);
-        setCell(3, e.noteName, false);
-    }
-    m_mapTable->resizeColumnsToContents();
-    m_blockMapEdit = false;
-    emit mappingRowsChanged();
-    rebuildWaterfallNotes();
-}
-
-void MainWindow::refreshPortList()
-{
-    const QString cur = m_portCombo->currentData().toString();
-    m_portCombo->clear();
-    const auto ports = QSerialPortInfo::availablePorts();
-    for (const QSerialPortInfo &info : ports) {
-        m_portCombo->addItem(
-            QStringLiteral("%1 — %2").arg(info.portName(), info.description()),
-            info.portName());
-    }
-    const int idx = m_portCombo->findData(cur);
-    if (idx >= 0) {
-        m_portCombo->setCurrentIndex(idx);
-    }
-    appendLog(QStringLiteral("串口列表：%1 个。").arg(m_portCombo->count()));
-    emit serialPortsChanged();
-}
-
-void MainWindow::setBaudRate(int baudRate)
-{
-    if (baudRate <= 0 || baudRate == m_baudRate) {
-        return;
-    }
-    m_baudRate = baudRate;
-    m_probeQueue.clear();
-    if (m_serial->isOpen()) {
-        m_aggregator->allOffFlush();
-        m_serial->closePort();
-        m_linkPort.clear();
-        appendLog(QStringLiteral("波特率改为 %1，正在重新查找主板。").arg(m_baudRate));
-    } else {
-        appendLog(QStringLiteral("波特率改为 %1。").arg(m_baudRate));
-    }
-    emit serialStateChanged();
-    saveSettings();
 }
 
 void MainWindow::scanForBoard()
@@ -936,33 +663,30 @@ void MainWindow::onProbeFinished(const QString &portName, bool matched)
     }
     m_linkPort = portName;
     m_aggregator->resetLocal();
-    m_serial->sendRemoteDebug(m_debugCheck->isChecked());
+    m_serial->sendRemoteDebug(m_debugEnabled);
     appendLog(QStringLiteral("已自动连接主板 %1，波特率 %2。").arg(portName).arg(m_baudRate));
 }
 
-void MainWindow::toggleSerialPort()
+void MainWindow::setBaudRate(int baudRate)
 {
+    if (baudRate <= 0 || baudRate == m_baudRate) {
+        return;
+    }
+    m_baudRate = baudRate;
+    m_probeQueue.clear();
     if (m_serial->isOpen()) {
         m_aggregator->allOffFlush();
         m_serial->closePort();
-        m_aggregator->resetLocal();
-        appendLog(QStringLiteral("串口已关闭。"));
-        return;
+        m_linkPort.clear();
+        appendLog(QStringLiteral("波特率改为 %1，正在重新查找主板。").arg(m_baudRate));
+    } else {
+        appendLog(QStringLiteral("波特率改为 %1。").arg(m_baudRate));
     }
-    const QString name = m_portCombo->currentData().toString();
-    if (name.isEmpty()) {
-        appendLog(QStringLiteral("请选择一个可用串口。"));
-        return;
+    emit serialStateChanged();
+    saveSettings();
+    if (!m_serial->isOpen() && !m_probeBusy) {
+        QTimer::singleShot(0, this, &MainWindow::scanForBoard);
     }
-    if (!m_serial->openPort(name, m_baudCombo->currentText().toInt())) {
-        return;
-    }
-    m_aggregator->resetLocal();
-    m_serial->sendRemoteDebug(m_debugCheck->isChecked());
-    appendLog(QStringLiteral("已打开 %1，DEBUG=%2，聚合窗=%3ms")
-                  .arg(name, m_debugCheck->isChecked() ? QStringLiteral("ON")
-                                                       : QStringLiteral("OFF"))
-                  .arg(m_aggregator->windowMs()));
 }
 
 void MainWindow::onSerialBytes(const QString &text)
@@ -984,33 +708,12 @@ void MainWindow::onSerialError(const QString &text)
 void MainWindow::onSerialConnectionChanged(bool connected)
 {
     if (!connected) {
-        // 端口已关闭，未确认的 @ST 帧不再有意义；保留聚合器本地状态为空。
         m_aggregator->resetLocal();
         clearActiveChannels();
     }
-    m_connectBtn->setText(connected ? QStringLiteral("关闭串口")
-                                    : QStringLiteral("打开串口"));
-    m_portCombo->setEnabled(!connected);
-    m_baudCombo->setEnabled(!connected);
-    m_refreshPortBtn->setEnabled(!connected);
-    m_serialStatus->setText(connected ? QStringLiteral("已连接")
-                                      : QStringLiteral("未连接"));
-    m_serialStatus->setStyleSheet(
-        connected ? QStringLiteral("color: green; font-weight: bold;")
-                  : QStringLiteral("color: gray;"));
     // 已连接时只需低频探测拔线；未连接时加快自动握手。
     m_scanTimer.setInterval(connected ? 4000 : 1200);
     emit serialStateChanged();
-}
-
-void MainWindow::onDebugToggled(bool enabled)
-{
-    m_debugEnabled = enabled;
-    if (m_serial->isOpen()) {
-        m_serial->sendRemoteDebug(enabled);
-    }
-    appendLog(enabled ? QStringLiteral("调试回报：开（下位机将打印 STATUS/CAN）")
-                      : QStringLiteral("调试回报：关（仅指令下发）"));
 }
 
 void MainWindow::onModeTabChanged(int index)
@@ -1019,62 +722,28 @@ void MainWindow::onModeTabChanged(int index)
     m_player->stop();
     if (m_midiIn->isOpen()) {
         m_midiIn->closeDevice();
-        m_openMidiBtn->setText(QStringLiteral("打开 MIDI 输入"));
     }
-    // 先补发按键松开，保证录制里不会留下悬挂音符；再刷全关位图。
+    if (m_recorder.isRecording()) {
+        m_recorder.releaseOpenNotes();
+    }
     releaseHeldKeys();
-    m_aggregator->allOffFlush();
+    if (m_serial->isOpen()) {
+        m_aggregator->allOffFlush();
+    } else {
+        m_aggregator->resetLocal();
+    }
     clearActiveChannels();
-    updatePlayUi();
-    updateLiveUi();
-    appendLog(QStringLiteral("已切换模式，并刷出全关位图。"));
+    m_positionMs = 0;
+    emit midiInputStateChanged();
+    emit playbackPositionChanged();
+    emit playbackStateChanged();
+    appendLog(QStringLiteral("已切换页面，并刷出全关位图。"));
 }
 
 void MainWindow::refreshMidiDevices()
 {
-    m_midiDevCombo->clear();
-    const QStringList names = m_midiIn->listDevices();
-    for (const QString &n : names) {
-        m_midiDevCombo->addItem(n);
-    }
-    if (names.isEmpty()) {
-        m_midiDevCombo->addItem(QStringLiteral("(未发现 MIDI 输入)"));
-    }
-    appendLog(QStringLiteral("MIDI 输入设备：%1 个。").arg(names.size()));
-    emit midiInputStateChanged();
-}
-
-void MainWindow::toggleMidiDevice()
-{
-    if (m_midiIn->isOpen()) {
-        m_midiIn->closeDevice();
-        m_serial->sendAllOff();
-        clearActiveChannels();
-        updateLiveUi();
-        appendLog(QStringLiteral("MIDI 输入已关闭。"));
-        return;
-    }
-    if (!m_serial->isOpen()) {
-        appendLog(QStringLiteral("请先打开主板串口。"));
-        return;
-    }
-    const int idx = m_midiDevCombo->currentIndex();
-    if (m_midiIn->listDevices().isEmpty() || idx < 0) {
-        appendLog(QStringLiteral("没有可用的 MIDI 输入设备。"));
-        return;
-    }
-    if (m_midiIn->openDevice(idx)) {
-        appendLog(QStringLiteral("已打开 MIDI：%1").arg(m_midiDevCombo->currentText()));
-    }
-    updateLiveUi();
-}
-
-void MainWindow::updateLiveUi()
-{
-    m_openMidiBtn->setText(m_midiIn->isOpen() ? QStringLiteral("关闭 MIDI 输入")
-                                              : QStringLiteral("打开 MIDI 输入"));
-    m_midiDevCombo->setEnabled(!m_midiIn->isOpen());
-    m_refreshMidiBtn->setEnabled(!m_midiIn->isOpen());
+    m_midiDevices = m_midiIn->listDevices();
+    appendLog(QStringLiteral("MIDI 输入设备：%1 个。").arg(m_midiDevices.size()));
     emit midiInputStateChanged();
 }
 
@@ -1102,17 +771,17 @@ void MainWindow::onLiveNoteOff(int midiNote, int velocity)
     sendChannel(*ch, false);
 }
 
-void MainWindow::openMidiFile()
+bool MainWindow::loadControlFile(const QUrl &url)
 {
-    const QString path = QFileDialog::getOpenFileName(
-        nullptr, QStringLiteral("打开 MIDI 或 OCF"), QString(),
-        QStringLiteral("MIDI / OCF (*.mid *.midi *.ocf);;MIDI (*.mid *.midi);;OCF (*.ocf);;All (*.*)"));
-    if (!path.isEmpty()) {
-        loadControlFile(path);
+    const QString path = localPathFromUrl(url);
+    if (path.isEmpty()) {
+        appendLog(QStringLiteral("未选择文件。"));
+        return false;
     }
+    return loadControlFilePath(path);
 }
 
-bool MainWindow::loadControlFile(const QString &path)
+bool MainWindow::loadControlFilePath(const QString &path)
 {
     if (QFileInfo(path).suffix().compare(QStringLiteral("ocf"), Qt::CaseInsensitive) == 0) {
         OcfData data;
@@ -1123,6 +792,7 @@ bool MainWindow::loadControlFile(const QString &path)
         }
         m_player->stop();
         m_player->setFrames(data.frames, static_cast<qint64>(data.durationMs));
+        clearActiveChannels();
         m_controlIsOcf = true;
         m_controlFrames = data.frames;
         m_controlEvents.clear();
@@ -1134,14 +804,13 @@ bool MainWindow::loadControlFile(const QString &path)
                           .arg(m_mapping.channelCount()));
         }
         m_positionMs = 0;
-        m_fileEdit->setText(path);
+        m_currentFile = path;
         rebuildWaterfallNotes();
         appendLog(QStringLiteral("已加载 OCF v%1：%2 条位图记录，%3 ms，CRC32 通过。")
                       .arg(data.version).arg(data.frames.size()).arg(data.durationMs));
-        m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatMs(0), formatMs(m_durationMs)));
-        updatePlayUi();
         emit fileStateChanged();
         emit playbackPositionChanged();
+        emit playbackStateChanged();
         return true;
     }
 
@@ -1152,12 +821,13 @@ bool MainWindow::loadControlFile(const QString &path)
     }
     m_player->stop();
     m_player->setEvents(r.events);
+    clearActiveChannels();
     m_controlIsOcf = false;
     m_controlEvents = r.events;
     m_controlFrames.clear();
     m_durationMs = r.durationMs;
     m_positionMs = 0;
-    m_fileEdit->setText(path);
+    m_currentFile = path;
     rebuildWaterfallNotes();
 
     int mapped = 0;
@@ -1177,27 +847,22 @@ bool MainWindow::loadControlFile(const QString &path)
     appendLog(QStringLiteral("已加载 Format=%1 Tracks=%2 事件=%3 时长=%4 映射内音高%5/外%6")
                   .arg(r.format).arg(r.trackCount).arg(r.events.size())
                   .arg(formatMs(r.durationMs)).arg(mapped).arg(unmapped));
-    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatMs(0), formatMs(m_durationMs)));
-    updatePlayUi();
     emit fileStateChanged();
     emit playbackPositionChanged();
+    emit playbackStateChanged();
     return true;
 }
 
-void MainWindow::convertMidiToOcf()
+void MainWindow::convertMidiToOcf(const QUrl &inputUrl, const QString &mappingMode,
+                                  int rangeStart, int rangeEnd, int windowMs)
 {
-    if (m_converterProcess) {
-        return;
-    }
-    const QString inputPath = QFileDialog::getOpenFileName(
-        nullptr, QStringLiteral("选择要转换的 MIDI"), QString(),
-        QStringLiteral("MIDI (*.mid *.midi);;All (*.*)"));
+    const QString inputPath = localPathFromUrl(inputUrl);
     if (inputPath.isEmpty()) {
+        appendLog(QStringLiteral("未选择要转换的 MIDI 文件。"));
+        emit conversionFinished(false, QString(), QStringLiteral("未选择 MIDI 文件。"));
         return;
     }
-    startOcfConversion(inputPath, m_ocfMappingCombo->currentData().toString(),
-                       m_ocfRangeStart->value(), m_ocfRangeEnd->value(),
-                       m_ocfWindowMs->value());
+    startOcfConversion(inputPath, mappingMode, rangeStart, rangeEnd, windowMs);
 }
 
 void MainWindow::startOcfConversion(const QString &inputPath, const QString &mappingMode,
@@ -1281,6 +946,7 @@ void MainWindow::startOcfConversion(const QString &inputPath, const QString &map
 
     auto *process = new QProcess(this);
     m_converterProcess = process;
+    m_lastOcfPath.clear();
     connect(process, &QProcess::finished, this,
             [this, process, outputPath](int exitCode, QProcess::ExitStatus status) {
         const QString stdoutText = QString::fromLocal8Bit(process->readAllStandardOutput()).trimmed();
@@ -1291,7 +957,6 @@ void MainWindow::startOcfConversion(const QString &inputPath, const QString &map
         }
         m_converterProcess = nullptr;
         process->deleteLater();
-        updatePlayUi();
         if (status != QProcess::NormalExit || exitCode != 0) {
             const QString error = stderrText.isEmpty() ? stdoutText : stderrText;
             appendLog(QStringLiteral("MIDI 转换失败：%1").arg(error));
@@ -1309,7 +974,8 @@ void MainWindow::startOcfConversion(const QString &inputPath, const QString &map
             emit conversionFinished(false, outputPath, error);
             return;
         }
-        loadControlFile(outputPath);
+        m_lastOcfPath = outputPath;
+        loadControlFilePath(outputPath);
         emit conversionStateChanged();
         emit conversionFinished(true, outputPath, QString());
     });
@@ -1321,108 +987,31 @@ void MainWindow::startOcfConversion(const QString &inputPath, const QString &map
         const QString message = process->errorString();
         m_converterProcess = nullptr;
         process->deleteLater();
-        updatePlayUi();
         appendLog(QStringLiteral("Python 启动失败：%1").arg(message));
         emit conversionStateChanged();
         emit conversionFinished(false, QString(), message);
     });
     process->start(executable, processArgs);
     emit conversionStateChanged();
-    m_convertOcfBtn->setEnabled(false);
     appendLog(QStringLiteral("开始转换 MIDI→OCF…"));
 }
 
-void MainWindow::inspectOcf()
+QString MainWindow::readOcfText(const QString &path)
 {
-    QString path;
-    const QString loadedPath = m_fileEdit->text();
-    if (QFileInfo(loadedPath).suffix().compare(QStringLiteral("ocf"), Qt::CaseInsensitive) == 0
-        && QFileInfo::exists(loadedPath)) {
-        path = loadedPath;
-    } else {
-        QString initialDir = QFileInfo(loadedPath).exists()
-            ? QFileInfo(loadedPath).absolutePath()
-            : QCoreApplication::applicationDirPath();
-        const QString convertedDir = QDir(initialDir).filePath(QStringLiteral("converted"));
-        if (QDir(convertedDir).exists()) {
-            initialDir = convertedDir;
-        }
-        path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("选择要查看的 OCF"), initialDir,
-            QStringLiteral("OCF 位图流 (*.ocf);;All (*.*)"));
-    }
     if (path.isEmpty()) {
-        return;
+        return QStringLiteral("未指定 OCF 文件。");
     }
-
     OcfData data;
     QString error;
     if (!OcfFile::readFile(path, data, error)) {
-        QMessageBox::warning(this, QStringLiteral("OCF 解析失败"), error);
-        return;
+        return QStringLiteral("OCF 解析失败：%1").arg(error);
     }
-    QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("OCF 文本解析 — %1").arg(QFileInfo(path).fileName()));
-    dialog.resize(900, 600);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *view = new QPlainTextEdit(&dialog);
-    view->setReadOnly(true);
-    view->setLineWrapMode(QPlainTextEdit::NoWrap);
-    view->setPlainText(OcfFile::toText(data, path));
-    layout->addWidget(view);
-    auto *closeButton = new QPushButton(QStringLiteral("关闭"), &dialog);
-    connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
-    layout->addWidget(closeButton, 0, Qt::AlignRight);
-    dialog.exec();
+    return OcfFile::toText(data, path);
 }
 
-void MainWindow::setVirtualPlayback(bool enabled)
+QString MainWindow::readOcfFile(const QUrl &url)
 {
-    if (m_virtualPlayback == enabled) {
-        return;
-    }
-    m_virtualPlayback = enabled;
-    emit virtualPlaybackChanged();
-    appendLog(enabled ? QStringLiteral("虚拟演奏：开（可不连串口，仅瀑布流预览）")
-                      : QStringLiteral("虚拟演奏：关"));
-    saveSettings();
-}
-
-void MainWindow::onPlay()
-{
-    if (!m_serial->isOpen() && !m_virtualPlayback) {
-        appendLog(QStringLiteral("请先打开主板串口，或勾选「虚拟演奏」。"));
-        return;
-    }
-    m_player->play();
-    updatePlayUi();
-    appendLog(m_virtualPlayback && !m_serial->isOpen()
-                  ? QStringLiteral("开始虚拟演奏（瀑布流预览）。")
-                  : QStringLiteral("开始自动演奏。"));
-}
-
-void MainWindow::onPause()
-{
-    m_player->pause();
-    updatePlayUi();
-}
-
-void MainWindow::onStop()
-{
-    m_player->stop();
-    m_aggregator->allOffFlush();
-    clearActiveChannels();
-    updatePlayUi();
-}
-
-void MainWindow::onTempoChanged(int sliderValue)
-{
-    m_tempoPercent = sliderValue;
-    const double scale = sliderValue / 100.0;
-    m_tempoLabel->setText(QStringLiteral("%1x").arg(scale, 0, 'f', 2));
-    m_player->setTempoScale(scale);
-    emit playbackStateChanged();
-    saveSettings();
+    return readOcfText(localPathFromUrl(url));
 }
 
 void MainWindow::onChannelCommand(int channel, bool on)
@@ -1434,12 +1023,17 @@ void MainWindow::onBitmapCommand(quint32 bitmap)
 {
     const int count = m_mapping.channelCount();
     const quint32 mask = count >= 32 ? 0xFFFFFFFFu : ((1u << count) - 1u);
-    m_aggregator->setBitmapAndFlush(bitmap & mask);
+    const quint32 next = bitmap & mask;
+    m_aggregator->setBitmapAndFlush(next);
+    if (m_activeChannels != next) {
+        m_activeChannels = next;
+        emit activeChannelsChanged();
+    }
 }
 
 void MainWindow::onUnmappedNote(int midiNote, bool on)
 {
-    // 演奏热路径：未映射音高可能极密，仅调试时写入日志，避免拖垮 QML。
+    // 演奏热路径：未映射音高可能极密，仅调试时写日志，避免拖垮 QML。
     if (on && m_debugEnabled) {
         appendLog(QStringLiteral("未映射音高 %1 (%2)")
                       .arg(midiNote)
@@ -1449,35 +1043,20 @@ void MainWindow::onUnmappedNote(int midiNote, bool on)
 
 void MainWindow::onPlayerFinished()
 {
-    m_aggregator->allOffFlush();
+    if (m_serial->isOpen()) {
+        m_aggregator->allOffFlush();
+    } else {
+        m_aggregator->resetLocal();
+    }
     clearActiveChannels();
-    updatePlayUi();
+    emit playbackStateChanged();
     appendLog(QStringLiteral("自动演奏结束。"));
 }
 
 void MainWindow::onPositionChanged(qint64 ms)
 {
     m_positionMs = ms;
-    m_timeLabel->setText(QStringLiteral("%1 / %2")
-                             .arg(formatMs(ms), formatMs(m_durationMs)));
     emit playbackPositionChanged();
-}
-
-void MainWindow::updatePlayUi()
-{
-    const bool hasSong = m_fileEdit && !m_fileEdit->text().isEmpty();
-    const bool playing = m_player->isPlaying() && !m_player->isPaused();
-    const bool paused = m_player->isPaused();
-    m_playBtn->setEnabled(hasSong && !playing);
-    m_pauseBtn->setEnabled(playing);
-    m_stopBtn->setEnabled(hasSong && (playing || paused));
-    m_openFileBtn->setEnabled(!playing);
-    m_convertOcfBtn->setEnabled(!playing && m_converterProcess == nullptr);
-    m_inspectOcfBtn->setEnabled(true);
-    const bool mapLocked = playing || m_midiIn->isOpen();
-    m_resetMapBtn->setEnabled(!mapLocked);
-    m_mapTable->setEnabled(!mapLocked);
-    emit playbackStateChanged();
 }
 
 void MainWindow::onDirectPressed(int channel)
@@ -1500,9 +1079,7 @@ void MainWindow::onDirectReleased(int channel)
 
 void MainWindow::onAllOffClicked()
 {
-    m_recorder.releaseOpenNotes();
-    m_aggregator->allOffFlush();
-    clearActiveChannels();
+    allOff();
 }
 
 void MainWindow::onSnapshotSent(quint32 bitmap, quint16 seq)
@@ -1547,36 +1124,7 @@ void MainWindow::onTransmissionFailed(quint16 seq, quint32 bitmap)
 void MainWindow::onResetMapping()
 {
     m_mapping.resetToDefault(KeyMapping::kDefaultBaseNote);
-    rebuildMappingTable();
-    saveSettings();
-}
-
-void MainWindow::onMappingCellChanged(int row, int column)
-{
-    if (m_blockMapEdit || column != 2) {
-        return;
-    }
-    QTableWidgetItem *item = m_mapTable->item(row, column);
-    if (!item) {
-        return;
-    }
-    bool ok = false;
-    const int note = item->text().trimmed().toInt(&ok);
-    if (!ok || note < 0 || note > 127) {
-        QMessageBox::warning(this, QStringLiteral("无效"), QStringLiteral("音高须 0–127。"));
-        rebuildMappingTable();
-        return;
-    }
-    for (int ch = 1; ch <= m_mapping.channelCount(); ++ch) {
-        if (ch != row + 1 && m_mapping.midiNoteForChannel(ch) == note) {
-            QMessageBox::warning(this, QStringLiteral("冲突"),
-                                 QStringLiteral("音高已占用通道 %1。").arg(ch));
-            rebuildMappingTable();
-            return;
-        }
-    }
-    m_mapping.setChannelMidiNote(row + 1, note);
-    rebuildMappingTable();
+    notifyMappingChanged();
     saveSettings();
 }
 
@@ -1584,8 +1132,8 @@ bool MainWindow::sendChannel(int channel, bool on)
 {
     highlightChannel(channel, on);
     if (!m_serial->isOpen()) {
-        // 虚拟演奏：只驱动界面/瀑布流时间轴，不往串口发。
-        if (m_virtualPlayback) {
+        // 虚拟演奏/本地监听：只驱动界面，不往串口发。
+        if (m_virtualPlayback || m_midiIn->isOpen()) {
             return true;
         }
         appendLog(QStringLiteral("未开串口，忽略通道 %1").arg(channel));
@@ -1611,20 +1159,6 @@ void MainWindow::highlightChannel(int channel, bool on)
     }
     if (m_activeChannels != before) {
         emit activeChannelsChanged();
-    }
-
-    if (channel > m_directButtons.size()) {
-        return;
-    }
-    QPushButton *btn = m_directButtons[channel - 1];
-    if (on) {
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 16px; font-weight: bold;"
-            " background-color: #4CAF50; color: white; }"));
-    } else {
-        btn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 16px; font-weight: bold; }"
-            "QPushButton:pressed { background-color: #4CAF50; color: white; }"));
     }
 }
 
@@ -1655,9 +1189,6 @@ void MainWindow::appendLog(const QString &text)
     m_logs.push_back(text);
     while (m_logs.size() > 300) {
         m_logs.pop_front();
-    }
-    if (m_logEdit) {
-        m_logEdit->appendPlainText(text);
     }
     // 合并短时间内多次日志刷新，避免 QML ListView 整表重建造成卡顿。
     if (m_logNotifyPending) {
@@ -1734,7 +1265,7 @@ QString MainWindow::setChannelCount(int count)
         return QStringLiteral("没有足够的空闲 MIDI 音高。");
     }
     m_aggregator->setChannelLimit(count);
-    rebuildMappingTable();
+    notifyMappingChanged();
     emit channelCountChanged();
     clearActiveChannels();
     appendLog(QStringLiteral("键位数已设为 %1。").arg(count));
@@ -1756,23 +1287,30 @@ void MainWindow::setRecordDebounceMs(int ms)
     saveSettings();
 }
 
-QString MainWindow::toggleRecording()
+QString MainWindow::startRecording()
+{
+    if (m_recorder.isRecording()) {
+        return QStringLiteral("已经在录制。");
+    }
+    m_recorder.start();
+    emit recordingChanged();
+    appendLog(QStringLiteral("开始录制：聚合窗 %1 ms，消抖 %2 ms。")
+                  .arg(m_recorder.windowMs())
+                  .arg(m_recorder.debounceMs()));
+    return QStringLiteral("正在录制。短窗内的按键会写成同一时刻。");
+}
+
+QString MainWindow::stopRecordingAndSave(const QUrl &url)
 {
     if (!m_recorder.isRecording()) {
-        m_recorder.start();
-        emit recordingChanged();
-        appendLog(QStringLiteral("开始录制：聚合窗 %1 ms，消抖 %2 ms。")
-                      .arg(m_recorder.windowMs())
-                      .arg(m_recorder.debounceMs()));
-        return QStringLiteral("正在录制。短窗内的按键会写成同一时刻。");
+        return QStringLiteral("当前没有在录制。");
     }
-
-    const QString path = QFileDialog::getSaveFileName(
-        nullptr, QStringLiteral("保存录制的 MIDI"),
-        QStringLiteral("performance.mid"),
-        QStringLiteral("MIDI (*.mid)"));
+    QString path = localPathFromUrl(url);
     if (path.isEmpty()) {
-        return QStringLiteral("已取消保存，录制仍在继续。");
+        return QStringLiteral("保存路径无效，录制仍在继续。");
+    }
+    if (QFileInfo(path).suffix().isEmpty()) {
+        path += QStringLiteral(".mid");
     }
     QString error;
     if (!m_recorder.saveSmf(path, error)) {
@@ -1815,7 +1353,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
             }
         }
     }
-    return QMainWindow::eventFilter(watched, event);
+    return QObject::eventFilter(watched, event);
 }
 
 bool MainWindow::handleDirectKeyPress(QKeyEvent *event)
@@ -1868,20 +1406,16 @@ void MainWindow::releaseHeldKeys()
     }
 }
 
-void MainWindow::keyPressEvent(QKeyEvent *event)
+QString MainWindow::localPathFromUrl(const QUrl &url)
 {
-    if (handleDirectKeyPress(event)) {
-        return;
+    if (url.isLocalFile()) {
+        return QDir::toNativeSeparators(url.toLocalFile());
     }
-    QMainWindow::keyPressEvent(event);
-}
-
-void MainWindow::keyReleaseEvent(QKeyEvent *event)
-{
-    if (handleDirectKeyRelease(event)) {
-        return;
+    const QString text = url.toString();
+    if (text.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        return QDir::toNativeSeparators(QUrl(text).toLocalFile());
     }
-    QMainWindow::keyReleaseEvent(event);
+    return QDir::toNativeSeparators(text);
 }
 
 QString MainWindow::formatMs(qint64 ms)
