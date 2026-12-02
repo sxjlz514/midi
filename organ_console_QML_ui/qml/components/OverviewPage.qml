@@ -152,59 +152,52 @@ Item {
         Behavior on color { ColorAnimation { duration: 120 } }
         Behavior on border.color { ColorAnimation { duration: 120 } }
 
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 18
-            spacing: 0
+        RowLayout {
+            anchors.centerIn: parent
+            spacing: 16
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-
-                Rectangle {
-                    Layout.preferredWidth: 44
-                    Layout.preferredHeight: 44
-                    radius: 11
-                    color: quick.tint
-                    Text {
-                        anchors.centerIn: parent
-                        text: quick.glyph
-                        color: quick.accent
-                        font.family: "Segoe UI"
-                        font.pixelSize: quick.glyph === "auto" ? 14 : 20
-                        font.weight: Font.DemiBold
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
+            Rectangle {
+                Layout.preferredWidth: 72
+                Layout.preferredHeight: 72
+                radius: 16
+                color: quick.tint
                 Text {
-                    text: "›"
-                    color: area.containsMouse ? quick.accent : "#9FB2C3"
+                    anchors.centerIn: parent
+                    text: quick.glyph
+                    color: quick.accent
+                    font.family: "Segoe UI"
+                    font.pixelSize: quick.glyph === "auto" ? 20 : 28
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            ColumnLayout {
+                spacing: 3
+                Text {
+                    text: quick.titleText
+                    color: "#18334E"
                     font.family: "Segoe UI"
                     font.pixelSize: 22
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    text: quick.subtitleText
+                    color: "#74879A"
+                    font.family: "Segoe UI"
+                    font.pixelSize: 13
                 }
             }
+        }
 
-            Item { Layout.fillHeight: true }
-
-            Text {
-                text: quick.titleText
-                color: "#18334E"
-                font.family: "Segoe UI"
-                font.pixelSize: 18
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            Text {
-                text: quick.subtitleText
-                color: "#74879A"
-                font.family: "Segoe UI"
-                font.pixelSize: 11
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
+        Text {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.topMargin: 14
+            anchors.rightMargin: 16
+            text: "›"
+            color: area.containsMouse ? quick.accent : "#9FB2C3"
+            font.family: "Segoe UI"
+            font.pixelSize: 20
         }
 
         MouseArea {
@@ -239,15 +232,31 @@ Item {
                 anchors.bottomMargin: 16
                 spacing: 18
 
-                Image {
-                    Layout.preferredWidth: 360
-                    Layout.preferredHeight: 100
-                    Layout.alignment: Qt.AlignVCenter
-                    source: "qrc:/qml/images/yasong_title.png"
-                    fillMode: Image.PreserveAspectFit
-                    smooth: true
-                    mipmap: true
-                    Accessible.name: "雅颂风琴"
+                ColumnLayout {
+                    Layout.leftMargin: 14
+                    Layout.topMargin: 10
+                    Layout.alignment: Qt.AlignTop
+                    spacing: 2
+
+                    Image {
+                        Layout.preferredWidth: 330
+                        Layout.preferredHeight: 92
+                        source: "qrc:/qml/images/yasong_title.png"
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                        Accessible.name: "雅颂风琴"
+                    }
+
+                    Text {
+                        Layout.preferredWidth: 330
+                        text: "管风琴自动演奏与控制系统"
+                        color: "#6E8296"
+                        font.family: "Segoe UI"
+                        font.pixelSize: 14
+                        font.letterSpacing: 0.3
+                        horizontalAlignment: Text.AlignHCenter
+                    }
                 }
 
                 Item { Layout.fillWidth: true }
